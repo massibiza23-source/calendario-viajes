@@ -1,8 +1,20 @@
-import React, {useRef, useState} from 'react';
-import {Bell, Download, Eye, FileSpreadsheet, Upload} from 'lucide-react';
+import React, {useMemo, useRef, useState} from 'react';
+import {Bell, CheckCircle2, Download, Eye, FileSpreadsheet, RotateCcw, Upload} from 'lucide-react';
 import type {CalendarState, NotificationSettings} from '../types/calendar';
-import {downloadCsvExport, downloadJsonBackup} from '../utils/calendarUtils';
-import {validateAndMigrateState} from '../utils/storage';
+import {
+  downloadCsvExport,
+  downloadJsonBackup,
+  formatEurosStrict,
+  importCsvIntoState,
+} from '../utils/calendarUtils';
+import {
+  clearPreImportCheckpoint,
+  getBackupManifestStats,
+  loadLastBackupExportedAt,
+  loadPreImportCheckpoint,
+  parseAndValidateBackup,
+  savePreImportCheckpoint,
+} from '../utils/storage';
 import {PWAInstallButton} from './PWAInstallButton';
 
 interface BackupAndRemindersSectionProps {
@@ -13,6 +25,18 @@ interface BackupAndRemindersSectionProps {
   onOpenPdfViewer: () => void;
 }
 
+function formatBackupTimestamp(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return new Intl.DateTimeFormat('es-ES', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(dt);
+}
+
 export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps> = ({
   state,
   onImportState,
@@ -21,20 +45,40 @@ export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps>
   onOpenPdfViewer,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [feedback, setFeedback] = useState<{type: 'ok' | 'error'; text: string} | null>(null);
+  const csvFileInputRef = useRef<HTMLInputElement>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'ok' | 'error';
+    text: string;
+    canUndoImport?: boolean;
+  } | null>(null);
+  const [lastExportedAt, setLastExportedAt] = useState<string | null>(() =>
+    loadLastBackupExportedAt(),
+  );
+  const [hasUndoCheckpoint, setHasUndoCheckpoint] = useState<boolean>(() =>
+    Boolean(loadPreImportCheckpoint()),
+  );
   const [permissionState, setPermissionState] = useState<string>(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
   });
 
+  const backupStats = useMemo(() => getBackupManifestStats(state), [state]);
+
   const handleExportCsv = () => {
     downloadCsvExport(state);
-    setFeedback({type: 'ok', text: 'Archivo CSV descargado con todos los gastos.'});
+    setFeedback({
+      type: 'ok',
+      text: `CSV descargado con ${backupStats.daysCount} días y ${formatEurosStrict(backupStats.totalSpent)} en gastos.`,
+    });
   };
 
   const handleExportBackup = () => {
-    downloadJsonBackup(state);
-    setFeedback({type: 'ok', text: 'Copia de seguridad descargada correctamente.'});
+    const {exportedAt, stats} = downloadJsonBackup(state);
+    setLastExportedAt(exportedAt);
+    setFeedback({
+      type: 'ok',
+      text: `Copia completa (.json) guardada: ${stats.daysCount} días, ${stats.hotelStaysCount} estancias de hotel, ${stats.transportsCount} transportes, ${stats.tripsCount} viajes y ${formatEurosStrict(stats.totalSpent)}.`,
+    });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -43,20 +87,73 @@ export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps>
     try {
       const text = await file.text();
       const parsed: unknown = JSON.parse(text);
-      const migrated = validateAndMigrateState(parsed);
+      const {state: migrated, stats} = parseAndValidateBackup(parsed);
+      savePreImportCheckpoint(state);
+      setHasUndoCheckpoint(true);
       onImportState(migrated);
       setFeedback({
         type: 'ok',
-        text: 'Copia de seguridad restaurada. Todos tus días y viajes están cargados.',
+        text: `Copia restaurada: ${stats.daysCount} días, ${stats.hotelStaysCount} estancias de hotel, ${stats.transportsCount} transportes, ${stats.tripsCount} viajes y ${formatEurosStrict(stats.totalSpent)}.`,
+        canUndoImport: true,
       });
-    } catch {
+    } catch (err) {
       setFeedback({
         type: 'error',
-        text: 'El archivo seleccionado no es una copia de seguridad válida (.json).',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'El archivo seleccionado no es una copia de seguridad válida (.json).',
       });
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleImportCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const result = importCsvIntoState(text, state);
+      savePreImportCheckpoint(state);
+      setHasUndoCheckpoint(true);
+      onImportState(result.nextState);
+      const tripsPart =
+        result.createdTripsCount > 0
+          ? `, ${result.createdTripsCount} ${result.createdTripsCount === 1 ? 'viaje nuevo' : 'viajes nuevos'}`
+          : '';
+      const skippedPart =
+        result.skippedRowsCount > 0
+          ? ` (${result.skippedRowsCount} ${result.skippedRowsCount === 1 ? 'fila omitida' : 'filas omitidas'} sin fecha)`
+          : '';
+      setFeedback({
+        type: 'ok',
+        text: `CSV importado: ${result.importedDaysCount} ${result.importedDaysCount === 1 ? 'día cargado' : 'días cargados'}${tripsPart} y ${formatEurosStrict(result.totalImportedSpent)} en gastos.${skippedPart}`,
+        canUndoImport: true,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error && err.message
+            ? err.message
+            : 'No se pudo leer el archivo CSV seleccionado.',
+      });
+    } finally {
+      if (csvFileInputRef.current) csvFileInputRef.current.value = '';
+    }
+  };
+
+  const handleUndoImport = () => {
+    const checkpoint = loadPreImportCheckpoint();
+    if (!checkpoint) return;
+    onImportState(checkpoint.state);
+    clearPreImportCheckpoint();
+    setHasUndoCheckpoint(false);
+    setFeedback({
+      type: 'ok',
+      text: 'Se han restaurado tus datos anteriores a la importación.',
+    });
   };
 
   const handleToggleNotifications = async () => {
@@ -90,42 +187,77 @@ export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-display text-xl font-semibold text-stone-900 dark:text-zinc-100">
-              Copia de seguridad y CSV
+              Copia de seguridad completa y CSV
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-stone-500 dark:text-zinc-400">
-              Todo se guarda automáticamente en este dispositivo sin registro. Exporta tus gastos en
-              CSV o guarda una copia completa.
+              Todo se guarda automáticamente en este dispositivo sin registro. La copia (.json)
+              guarda el 100&nbsp;% de tus datos: precios de cada día, hoteles (entrada/salida y
+              noches), vuelos, enlaces de reserva, rutas, viajantes, viajes, presupuesto y notas.
             </p>
           </div>
           <PWAInstallButton />
         </div>
 
-        <div className="mt-5 flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={onOpenPdfViewer}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
-          >
-            <Eye className="h-4 w-4" />
-            <span>Visor PDF (agencia)</span>
-          </button>
+        {/* Live inventory of what is included in the backup */}
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <span className="block text-[11px] font-medium text-stone-500 dark:text-zinc-400">
+              Días y notas
+            </span>
+            <span className="font-mono-num mt-0.5 block text-sm font-bold text-stone-900 dark:text-zinc-100">
+              {backupStats.daysCount}
+            </span>
+            <span className="block text-[10px] text-stone-500 dark:text-zinc-400">
+              {backupStats.tripsCount} {backupStats.tripsCount === 1 ? 'viaje' : 'viajes'}
+            </span>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-stone-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200 whitespace-nowrap"
-          >
-            <FileSpreadsheet className="h-4 w-4" />
-            <span>Exportar gastos en CSV</span>
-          </button>
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <span className="block text-[11px] font-medium text-stone-500 dark:text-zinc-400">
+              Hoteles
+            </span>
+            <span className="font-mono-num mt-0.5 block text-sm font-bold text-stone-900 dark:text-zinc-100">
+              {backupStats.hotelStaysCount}
+            </span>
+            <span className="block text-[10px] text-stone-500 dark:text-zinc-400">
+              {backupStats.hotelNightsCount}{' '}
+              {backupStats.hotelNightsCount === 1 ? 'noche' : 'noches'}
+            </span>
+          </div>
 
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <span className="block text-[11px] font-medium text-stone-500 dark:text-zinc-400">
+              Transportes
+            </span>
+            <span className="font-mono-num mt-0.5 block text-sm font-bold text-stone-900 dark:text-zinc-100">
+              {backupStats.transportsCount}
+            </span>
+            <span className="block text-[10px] text-stone-500 dark:text-zinc-400">
+              {backupStats.linksCount} {backupStats.linksCount === 1 ? 'enlace' : 'enlaces'}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/60">
+            <span className="block text-[11px] font-medium text-stone-500 dark:text-zinc-400">
+              Total precios
+            </span>
+            <span className="font-mono-num mt-0.5 block text-sm font-bold text-blue-700 dark:text-blue-400">
+              {formatEurosStrict(backupStats.totalSpent)}
+            </span>
+            <span className="font-mono-num block text-[10px] text-stone-500 dark:text-zinc-400">
+              Presup. {formatEurosStrict(backupStats.budget)}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap gap-2.5">
           <button
             type="button"
             onClick={handleExportBackup}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-stone-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200 whitespace-nowrap"
           >
             <Download className="h-4 w-4" />
-            <span>Exportar copia (.json)</span>
+            <span>Guardar copia completa (.json)</span>
           </button>
 
           <button
@@ -134,7 +266,34 @@ export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps>
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
           >
             <Upload className="h-4 w-4" />
-            <span>Importar copia</span>
+            <span>Restaurar copia (.json)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            <span>Exportar gastos (CSV)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => csvFileInputRef.current?.click()}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-800 transition-colors hover:bg-stone-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap"
+          >
+            <Upload className="h-4 w-4" />
+            <span>Importar CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenPdfViewer}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-blue-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+          >
+            <Eye className="h-4 w-4" />
+            <span>Visor PDF (agencia)</span>
           </button>
 
           <input
@@ -145,19 +304,45 @@ export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps>
             className="hidden"
             aria-label="Seleccionar archivo de copia de seguridad JSON"
           />
+
+          <input
+            ref={csvFileInputRef}
+            type="file"
+            accept=".csv,text/csv,application/vnd.ms-excel"
+            onChange={handleImportCsvFile}
+            className="hidden"
+            aria-label="Seleccionar archivo CSV de gastos y viajes"
+          />
         </div>
 
+        {lastExportedAt && (
+          <p className="mt-3 flex items-center gap-1.5 text-[11px] text-stone-500 dark:text-zinc-400">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>Última copia descargada: {formatBackupTimestamp(lastExportedAt)}</span>
+          </p>
+        )}
+
         {feedback && (
-          <p
+          <div
             role="status"
-            className={`mt-4 text-xs font-medium ${
+            className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
               feedback.type === 'ok'
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : 'text-red-700 dark:text-red-400'
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300'
+                : 'border-red-200 bg-red-50/70 text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300'
             }`}
           >
-            {feedback.text}
-          </p>
+            <span>{feedback.text}</span>
+            {(feedback.canUndoImport || hasUndoCheckpoint) && (
+              <button
+                type="button"
+                onClick={handleUndoImport}
+                className="inline-flex items-center gap-1 rounded-lg border border-current/25 bg-white/80 px-2.5 py-1 text-[11px] font-semibold transition-colors hover:bg-white dark:bg-zinc-900/80 dark:hover:bg-zinc-900 whitespace-nowrap"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Deshacer restauración</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 

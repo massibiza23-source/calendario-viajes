@@ -9,6 +9,20 @@ import type {
 } from '../types/calendar';
 
 const STORAGE_KEY = 'calendario_viajes_2026_2027_v1';
+const SECONDARY_BACKUP_KEY = 'calendario_viajes_2026_2027_v1_backup';
+const LAST_BACKUP_META_KEY = 'calendario_viajes_last_backup_at_v1';
+const PRE_IMPORT_CHECKPOINT_KEY = 'calendario_viajes_pre_import_v1';
+
+export interface BackupManifestStats {
+  daysCount: number;
+  tripsCount: number;
+  hotelStaysCount: number;
+  hotelNightsCount: number;
+  transportsCount: number;
+  linksCount: number;
+  totalSpent: number;
+  budget: number;
+}
 
 export function getDefaultState(): CalendarState {
   const prefersDark =
@@ -35,7 +49,10 @@ export function getDefaultState(): CalendarState {
 
 function sanitizeNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
+  const num =
+    typeof value === 'string'
+      ? Number(value.trim().replace(/\s+/g, '').replace(',', '.'))
+      : Number(value);
   if (!Number.isFinite(num) || num < 0) return null;
   return Math.round(num * 100) / 100;
 }
@@ -332,21 +349,286 @@ export function validateAndMigrateState(raw: unknown): CalendarState {
   };
 }
 
+export function getBackupManifestStats(state: CalendarState): BackupManifestStats {
+  const entries = Object.values(state.days);
+  const hotelGroupsSeen = new Set<string>();
+  let daysCount = 0;
+  let hotelStaysCount = 0;
+  let hotelNightsCount = 0;
+  let transportsCount = 0;
+  let linksCount = 0;
+  let totalSpent = 0;
+
+  for (const e of entries) {
+    const extraTotal = (e.extraTransports ?? []).reduce(
+      (acc, leg) => acc + (leg.price ?? 0),
+      0,
+    );
+    const dayPriceSum =
+      (e.flightPrice ?? 0) +
+      (e.carPrice ?? 0) +
+      (e.publicTransportPrice ?? 0) +
+      (e.transportPrice ?? 0) +
+      extraTotal +
+      (e.hotelPrice ?? 0) +
+      (e.foodPrice ?? 0) +
+      (e.activitiesPrice ?? 0) +
+      (e.excursionsPrice ?? 0) +
+      (e.otherPrice ?? 0);
+
+    totalSpent += dayPriceSum;
+
+    const hasContent =
+      Boolean(
+        e.quickNote.trim() ||
+          e.from.trim() ||
+          e.to.trim() ||
+          (e.extraRoutes && e.extraRoutes.length > 0) ||
+          (e.extraTransports && e.extraTransports.length > 0) ||
+          (e.travelers && e.travelers.length > 0) ||
+          e.flightDesc.trim() ||
+          e.flightLink?.trim() ||
+          e.carDesc.trim() ||
+          e.carLink?.trim() ||
+          e.publicTransportDesc.trim() ||
+          e.publicTransportLink?.trim() ||
+          e.transportDesc.trim() ||
+          e.transportLink?.trim() ||
+          e.hotelDesc.trim() ||
+          e.hotelFrom?.trim() ||
+          e.hotelTo?.trim() ||
+          e.hotelLink?.trim() ||
+          e.foodDesc.trim() ||
+          e.foodLink?.trim() ||
+          e.activitiesDesc.trim() ||
+          e.activitiesLink?.trim() ||
+          e.excursionsDesc.trim() ||
+          e.excursionsLink?.trim() ||
+          e.otherDesc.trim() ||
+          e.otherLink?.trim() ||
+          e.notes.trim(),
+      ) || dayPriceSum > 0;
+
+    if (hasContent) {
+      daysCount += 1;
+    }
+
+    const hasHotel = Boolean(
+      e.hotelDesc.trim() ||
+        e.hotelFrom?.trim() ||
+        e.hotelTo?.trim() ||
+        e.hotelLink?.trim() ||
+        (e.hotelPrice !== null && e.hotelPrice > 0),
+    );
+    if (hasHotel) {
+      hotelNightsCount += 1;
+      if (e.hotelGroupId) {
+        if (!hotelGroupsSeen.has(e.hotelGroupId)) {
+          hotelGroupsSeen.add(e.hotelGroupId);
+          hotelStaysCount += 1;
+        }
+      } else {
+        hotelStaysCount += 1;
+      }
+    }
+
+    if (
+      e.flightDesc.trim() ||
+      e.flightFrom?.trim() ||
+      e.flightTo?.trim() ||
+      e.flightLink?.trim() ||
+      e.flightDepartureTime ||
+      (e.flightPrice !== null && e.flightPrice > 0)
+    ) {
+      transportsCount += 1;
+    }
+    if (
+      e.carDesc.trim() ||
+      e.carFrom?.trim() ||
+      e.carTo?.trim() ||
+      e.carLink?.trim() ||
+      e.carDepartureTime ||
+      (e.carPrice !== null && e.carPrice > 0)
+    ) {
+      transportsCount += 1;
+    }
+    if (
+      e.publicTransportDesc.trim() ||
+      e.publicTransportFrom?.trim() ||
+      e.publicTransportTo?.trim() ||
+      e.publicTransportLink?.trim() ||
+      e.publicTransportDepartureTime ||
+      (e.publicTransportPrice !== null && e.publicTransportPrice > 0)
+    ) {
+      transportsCount += 1;
+    }
+    if (
+      e.transportDesc.trim() ||
+      e.transportFrom?.trim() ||
+      e.transportTo?.trim() ||
+      e.transportLink?.trim() ||
+      e.transportDepartureTime ||
+      (e.transportPrice !== null && e.transportPrice > 0)
+    ) {
+      transportsCount += 1;
+    }
+    if (e.extraTransports) {
+      transportsCount += e.extraTransports.length;
+    }
+
+    const dayLinks = [
+      e.flightLink,
+      e.carLink,
+      e.publicTransportLink,
+      e.transportLink,
+      e.hotelLink,
+      e.foodLink,
+      e.activitiesLink,
+      e.excursionsLink,
+      e.otherLink,
+      ...(e.extraTransports ?? []).map((leg) => leg.link),
+    ];
+    for (const l of dayLinks) {
+      if (l && l.trim()) linksCount += 1;
+    }
+  }
+
+  return {
+    daysCount,
+    tripsCount: state.trips.length,
+    hotelStaysCount,
+    hotelNightsCount,
+    transportsCount,
+    linksCount,
+    totalSpent: Math.round(totalSpent * 100) / 100,
+    budget: state.budget,
+  };
+}
+
+export interface ParsedBackupPayload {
+  state: CalendarState;
+  exportedAt: string | null;
+  stats: BackupManifestStats;
+}
+
+export function parseAndValidateBackup(raw: unknown): ParsedBackupPayload {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Formato de copia no válido.');
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const candidateState: unknown =
+    obj.state && typeof obj.state === 'object' && !Array.isArray(obj.state) ? obj.state : obj;
+
+  if (!candidateState || typeof candidateState !== 'object' || Array.isArray(candidateState)) {
+    throw new Error('La copia no contiene datos de calendario.');
+  }
+
+  const stateObj = candidateState as Record<string, unknown>;
+  const hasDays =
+    Boolean(stateObj.days) && typeof stateObj.days === 'object' && !Array.isArray(stateObj.days);
+  const hasTrips = Array.isArray(stateObj.trips);
+  const hasBudget = typeof stateObj.budget === 'number' && Number.isFinite(stateObj.budget);
+
+  if (!hasDays && !hasTrips && !hasBudget) {
+    throw new Error('El archivo no corresponde a una copia del Calendario de Viajes.');
+  }
+
+  const migrated = validateAndMigrateState(candidateState);
+  const exportedAt =
+    typeof obj.exportedAt === 'string' && obj.exportedAt.trim() ? obj.exportedAt : null;
+
+  return {
+    state: migrated,
+    exportedAt,
+    stats: getBackupManifestStats(migrated),
+  };
+}
+
+export function loadLastBackupExportedAt(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_BACKUP_META_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastBackupExportedAt(iso: string): void {
+  try {
+    window.localStorage.setItem(LAST_BACKUP_META_KEY, iso);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function savePreImportCheckpoint(state: CalendarState): void {
+  try {
+    window.localStorage.setItem(
+      PRE_IMPORT_CHECKPOINT_KEY,
+      JSON.stringify({
+        savedAt: new Date().toISOString(),
+        state,
+      }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadPreImportCheckpoint(): {savedAt: string; state: CalendarState} | null {
+  try {
+    const raw = window.localStorage.getItem(PRE_IMPORT_CHECKPOINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {savedAt?: unknown; state?: unknown};
+    if (!parsed || typeof parsed !== 'object' || !parsed.state) return null;
+    return {
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : new Date().toISOString(),
+      state: validateAndMigrateState(parsed.state),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPreImportCheckpoint(): void {
+  try {
+    window.localStorage.removeItem(PRE_IMPORT_CHECKPOINT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadCalendarState(): CalendarState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ??
+      window.localStorage.getItem(SECONDARY_BACKUP_KEY);
     if (!raw) return getDefaultState();
     const parsed: unknown = JSON.parse(raw);
     return validateAndMigrateState(parsed);
   } catch {
+    try {
+      const backupRaw = window.localStorage.getItem(SECONDARY_BACKUP_KEY);
+      if (backupRaw) {
+        return validateAndMigrateState(JSON.parse(backupRaw));
+      }
+    } catch {
+      // Ignore fallback failure
+    }
     return getDefaultState();
   }
 }
 
 export function saveCalendarState(state: CalendarState): void {
+  const serialized = JSON.stringify(state);
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(STORAGE_KEY, serialized);
   } catch {
     // Ignore storage quota errors silently
+  }
+  try {
+    window.localStorage.setItem(SECONDARY_BACKUP_KEY, serialized);
+  } catch {
+    // Ignore secondary snapshot quota errors silently
   }
 }

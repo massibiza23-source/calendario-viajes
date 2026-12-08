@@ -7,6 +7,11 @@ import type {
   Trip,
   TripColor,
 } from '../types/calendar';
+import {
+  type BackupManifestStats,
+  getBackupManifestStats,
+  saveLastBackupExportedAt,
+} from './storage';
 
 export const CALENDAR_MONTHS: MonthDescriptor[] = [
   {id: '2026-12', year: 2026, month: 12, name: 'Diciembre', shortName: 'Dic 26'},
@@ -985,6 +990,7 @@ export function buildCsvContent(state: CalendarState): string {
     'Taxi / Uber / VTC',
     'Precio taxi/Uber (€)',
     'Hotel / Alojamiento',
+    'Check-in / Check-out hotel',
     'Precio hotel (€)',
     'Comida',
     'Precio comida (€)',
@@ -994,6 +1000,7 @@ export function buildCsvContent(state: CalendarState): string {
     'Precio excursiones/diversión (€)',
     'Otros gastos',
     'Precio otros (€)',
+    'Enlaces de reserva',
     'Personas',
     'Viajantes',
     'Total día (€)',
@@ -1131,6 +1138,26 @@ export function buildCsvContent(state: CalendarState): string {
       return desc.trim() ? `${desc.trim()} [${route}]` : `[${route}]`;
     };
 
+    const hotelRangeText =
+      entry.hotelCheckIn && entry.hotelCheckOut
+        ? `${entry.hotelCheckIn} → ${entry.hotelCheckOut}`
+        : entry.hotelCheckIn ?? '';
+
+    const linksText = [
+      entry.flightLink,
+      entry.carLink,
+      entry.publicTransportLink,
+      entry.transportLink,
+      entry.hotelLink,
+      entry.foodLink,
+      entry.activitiesLink,
+      entry.excursionsLink,
+      entry.otherLink,
+      ...(entry.extraTransports ?? []).map((leg) => leg.link),
+    ]
+      .filter((l): l is string => Boolean(l && l.trim()))
+      .join(' | ');
+
     return [
       entry.date,
       tripNames,
@@ -1147,6 +1174,7 @@ export function buildCsvContent(state: CalendarState): string {
       taxiText,
       taxiPriceSum > 0 || entry.transportPrice !== null ? taxiPriceSum.toFixed(2) : '',
       withRoute(entry.hotelDesc, entry.hotelFrom, entry.hotelTo),
+      hotelRangeText,
       entry.hotelPrice !== null ? entry.hotelPrice.toFixed(2) : '',
       withRoute(entry.foodDesc, entry.foodFrom, entry.foodTo),
       entry.foodPrice !== null ? entry.foodPrice.toFixed(2) : '',
@@ -1156,6 +1184,7 @@ export function buildCsvContent(state: CalendarState): string {
       entry.excursionsPrice !== null ? entry.excursionsPrice.toFixed(2) : '',
       withRoute(entry.otherDesc, entry.otherFrom, entry.otherTo),
       entry.otherPrice !== null ? entry.otherPrice.toFixed(2) : '',
+      linksText,
       people,
       travelersText,
       dayTotal.toFixed(2),
@@ -1228,17 +1257,550 @@ export function downloadCsvExport(state: CalendarState): void {
   URL.revokeObjectURL(url);
 }
 
-export function downloadJsonBackup(state: CalendarState): void {
-  const json = JSON.stringify(state, null, 2);
-  const blob = new Blob([json], {type: 'application/json'});
+export interface CsvImportResult {
+  nextState: CalendarState;
+  importedDaysCount: number;
+  createdTripsCount: number;
+  totalImportedSpent: number;
+  skippedRowsCount: number;
+}
+
+function normalizeCsvHeader(raw: string): string {
+  return raw
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\(€\)/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function detectCsvDelimiter(firstLine: string): ',' | ';' | '\t' {
+  let inQuotes = false;
+  let commas = 0;
+  let semicolons = 0;
+  let tabs = 0;
+  for (let i = 0; i < firstLine.length; i++) {
+    const ch = firstLine[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (!inQuotes) {
+      if (ch === ',') commas += 1;
+      else if (ch === ';') semicolons += 1;
+      else if (ch === '\t') tabs += 1;
+    }
+  }
+  if (semicolons > commas && semicolons >= tabs) return ';';
+  if (tabs > commas && tabs > semicolons) return '\t';
+  return ',';
+}
+
+function parseCsvMatrix(rawText: string): string[][] {
+  const clean = rawText.replace(/^\uFEFF/, '');
+  const firstNewline = clean.search(/\r?\n/);
+  const firstLine = firstNewline === -1 ? clean : clean.slice(0, firstNewline);
+  const delimiter = detectCsvDelimiter(firstLine);
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r') {
+      if (clean[i + 1] === '\n') i += 1;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else if (ch === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+
+  return rows.filter((r) => r.some((cell) => cell.trim() !== ''));
+}
+
+function parseCsvDateKey(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(trimmed);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${pad2(m)}-${pad2(d)}`;
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY
+  const esMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(trimmed);
+  if (esMatch) {
+    const d = Number(esMatch[1]);
+    const m = Number(esMatch[2]);
+    const y = Number(esMatch[3]);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${pad2(m)}-${pad2(d)}`;
+    }
+  }
+
+  return null;
+}
+
+function parseCsvPriceValue(raw: string): number | null {
+  const cleaned = raw.replace(/[€\s]/g, '').replace(/eur/gi, '').trim();
+  if (!cleaned) return null;
+
+  let normalized = cleaned;
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      // 1.234,56 -> 1234.56
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      // 1,234.56 -> 1234.56
+      normalized = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma !== -1) {
+    normalized = cleaned.replace(',', '.');
+  }
+
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function splitRoutePairText(raw: string): {from: string; to: string} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const arrowMatch = /^(.*?)(?:→|->)(.*)$/.exec(trimmed);
+  if (arrowMatch) {
+    return {
+      from: arrowMatch[1].trim(),
+      to: arrowMatch[2].trim(),
+    };
+  }
+  return {from: trimmed, to: ''};
+}
+
+function extractCsvDescAndMeta(raw: string): {
+  desc: string;
+  from?: string;
+  to?: string;
+  departureTime?: string;
+  arrivalTime?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return {desc: ''};
+
+  const bracketMatch = /^(.*?)\s*\[([^\]]+)\]\s*$/.exec(trimmed);
+  if (!bracketMatch) {
+    return {desc: trimmed};
+  }
+
+  const desc = bracketMatch[1].trim();
+  const metaParts = bracketMatch[2]
+    .split('|')
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  let from: string | undefined;
+  let to: string | undefined;
+  let departureTime: string | undefined;
+  let arrivalTime: string | undefined;
+
+  for (const part of metaParts) {
+    const timeRange = /(\d{2}:\d{2})\s*(?:→|->|–|-)\s*(\d{2}:\d{2})/.exec(part);
+    if (timeRange) {
+      departureTime = timeRange[1];
+      arrivalTime = timeRange[2];
+      continue;
+    }
+    const singleDep = /salida\s+(\d{2}:\d{2})/i.exec(part);
+    if (singleDep) {
+      departureTime = singleDep[1];
+      continue;
+    }
+    if (!from && !to) {
+      const route = splitRoutePairText(part);
+      if (route && (route.from || route.to)) {
+        from = route.from || undefined;
+        to = route.to || undefined;
+      }
+    }
+  }
+
+  return {desc, from, to, departureTime, arrivalTime};
+}
+
+export function importCsvIntoState(
+  csvText: string,
+  currentState: CalendarState,
+): CsvImportResult {
+  const matrix = parseCsvMatrix(csvText);
+  if (matrix.length < 2) {
+    throw new Error('El archivo CSV está vacío o no tiene filas de datos.');
+  }
+
+  const headerRow = matrix[0].map(normalizeCsvHeader);
+  const colIndex = (...aliases: string[]): number => {
+    for (const alias of aliases) {
+      const idx = headerRow.findIndex((h) => h === alias || h.startsWith(alias + ' '));
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  const idxDate = colIndex('fecha', 'date', 'dia');
+  if (idxDate === -1) {
+    throw new Error('El archivo CSV debe incluir una columna "Fecha".');
+  }
+
+  const idxTrip = colIndex('viaje', 'trip');
+  const idxFrom = colIndex('desde', 'origen', 'from');
+  const idxTo = colIndex('hasta', 'destino', 'to');
+  const idxExtraRoutes = colIndex('otros sitios');
+  const idxQuickNote = colIndex('nota rapida', 'titulo', 'resumen');
+  const idxFlight = colIndex('vuelo', 'flight');
+  const idxFlightPrice = colIndex('precio vuelo', 'importe vuelo', 'coste vuelo');
+  const idxCar = colIndex('coches alquiler gasolina', 'coche', 'coches', 'alquiler');
+  const idxCarPrice = colIndex('precio coche', 'importe coche');
+  const idxPub = colIndex('transporte publico', 'tren autobus');
+  const idxPubPrice = colIndex('precio transporte publico', 'importe transporte publico');
+  const idxTaxi = colIndex('taxi uber vtc', 'taxi', 'uber');
+  const idxTaxiPrice = colIndex('precio taxi uber', 'precio taxi', 'importe taxi');
+  const idxHotel = colIndex('hotel alojamiento', 'hotel', 'alojamiento');
+  const idxHotelRange = colIndex('check in check out hotel', 'check in check out', 'fechas hotel');
+  const idxHotelPrice = colIndex('precio hotel', 'importe hotel');
+  const idxFood = colIndex('comida', 'restaurantes');
+  const idxFoodPrice = colIndex('precio comida', 'importe comida');
+  const idxActivities = colIndex('actividades');
+  const idxActivitiesPrice = colIndex('precio actividades', 'importe actividades');
+  const idxExcursions = colIndex('excursiones y diversion', 'excursiones', 'diversion');
+  const idxExcursionsPrice = colIndex('precio excursiones diversion', 'precio excursiones');
+  const idxOther = colIndex('otros gastos', 'otros');
+  const idxOtherPrice = colIndex('precio otros', 'importe otros');
+  const idxLinks = colIndex('enlaces de reserva', 'enlaces', 'links');
+  const idxPeople = colIndex('personas', 'viajeros');
+  const idxTravelers = colIndex('viajantes', 'acompanantes');
+  const idxDayTotal = colIndex('total dia', 'total');
+  const idxNotes = colIndex('notas libres', 'notas');
+
+  const getCell = (row: string[], idx: number): string =>
+    idx >= 0 && idx < row.length ? row[idx].trim() : '';
+
+  const nextDays: Record<string, DayEntry> = {...currentState.days};
+  const tripRangeTracker = new Map<string, {start: string; end: string; peopleCount?: number; travelers?: string[]}>();
+
+  let importedDaysCount = 0;
+  let totalImportedSpent = 0;
+  let skippedRowsCount = 0;
+  const nowIso = new Date().toISOString();
+
+  for (let r = 1; r < matrix.length; r++) {
+    const row = matrix[r];
+    const dateKey = parseCsvDateKey(getCell(row, idxDate));
+    if (!dateKey) {
+      skippedRowsCount += 1;
+      continue;
+    }
+
+    const base = nextDays[dateKey] ?? createEmptyDayEntry(dateKey);
+
+    const flightMeta = extractCsvDescAndMeta(getCell(row, idxFlight));
+    const carMeta = extractCsvDescAndMeta(getCell(row, idxCar));
+    const pubMeta = extractCsvDescAndMeta(getCell(row, idxPub));
+    const taxiMeta = extractCsvDescAndMeta(getCell(row, idxTaxi));
+    const hotelMeta = extractCsvDescAndMeta(getCell(row, idxHotel));
+    const foodMeta = extractCsvDescAndMeta(getCell(row, idxFood));
+    const actMeta = extractCsvDescAndMeta(getCell(row, idxActivities));
+    const excMeta = extractCsvDescAndMeta(getCell(row, idxExcursions));
+    const otherMeta = extractCsvDescAndMeta(getCell(row, idxOther));
+
+    const flightPrice = idxFlightPrice >= 0 ? parseCsvPriceValue(getCell(row, idxFlightPrice)) : null;
+    const carPrice = idxCarPrice >= 0 ? parseCsvPriceValue(getCell(row, idxCarPrice)) : null;
+    const pubPrice = idxPubPrice >= 0 ? parseCsvPriceValue(getCell(row, idxPubPrice)) : null;
+    const taxiPrice = idxTaxiPrice >= 0 ? parseCsvPriceValue(getCell(row, idxTaxiPrice)) : null;
+    const hotelPrice = idxHotelPrice >= 0 ? parseCsvPriceValue(getCell(row, idxHotelPrice)) : null;
+    const foodPrice = idxFoodPrice >= 0 ? parseCsvPriceValue(getCell(row, idxFoodPrice)) : null;
+    const activitiesPrice =
+      idxActivitiesPrice >= 0 ? parseCsvPriceValue(getCell(row, idxActivitiesPrice)) : null;
+    const excursionsPrice =
+      idxExcursionsPrice >= 0 ? parseCsvPriceValue(getCell(row, idxExcursionsPrice)) : null;
+    let otherPrice = idxOtherPrice >= 0 ? parseCsvPriceValue(getCell(row, idxOtherPrice)) : null;
+    let otherDesc = otherMeta.desc;
+
+    // Fallback: if CSV only provides a single Total column without category price columns
+    const categorySum =
+      (flightPrice ?? 0) +
+      (carPrice ?? 0) +
+      (pubPrice ?? 0) +
+      (taxiPrice ?? 0) +
+      (hotelPrice ?? 0) +
+      (foodPrice ?? 0) +
+      (activitiesPrice ?? 0) +
+      (excursionsPrice ?? 0) +
+      (otherPrice ?? 0);
+    const totalColVal = idxDayTotal >= 0 ? parseCsvPriceValue(getCell(row, idxDayTotal)) : null;
+    if (categorySum === 0 && totalColVal !== null && totalColVal > 0) {
+      otherPrice = totalColVal;
+      if (!otherDesc) {
+        otherDesc = getCell(row, idxQuickNote) || 'Gasto importado';
+      }
+    }
+
+    const extraRoutesRaw = getCell(row, idxExtraRoutes);
+    const extraRoutes = extraRoutesRaw
+      ? extraRoutesRaw
+          .split('|')
+          .map((part) => splitRoutePairText(part))
+          .filter((rItem): rItem is {from: string; to: string} =>
+            Boolean(rItem && (rItem.from || rItem.to)),
+          )
+      : undefined;
+
+    let hotelCheckIn: string | undefined;
+    let hotelCheckOut: string | undefined;
+    const hotelRangeRaw = getCell(row, idxHotelRange);
+    if (hotelRangeRaw) {
+      const parts = hotelRangeRaw.split(/→|->/).map((p) => parseCsvDateKey(p));
+      if (parts[0]) hotelCheckIn = parts[0];
+      if (parts[1]) hotelCheckOut = parts[1];
+    }
+
+    const hotelGroupId =
+      hotelCheckIn && hotelCheckOut
+        ? `csv_hotel_${hotelCheckIn}_${hotelCheckOut}_${(hotelMeta.desc || 'hotel').toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
+        : base.hotelGroupId;
+
+    const peopleRaw = parseInt(getCell(row, idxPeople), 10);
+    const peopleCount =
+      Number.isFinite(peopleRaw) && peopleRaw >= 1 ? Math.min(99, peopleRaw) : base.peopleCount;
+    const travelersRaw = getCell(row, idxTravelers);
+    const travelers = travelersRaw ? parseTravelerNamesInput(travelersRaw) : base.travelers;
+
+    const rawLinks = getCell(row, idxLinks)
+      .split('|')
+      .map((s) => normalizeSafeExternalUrl(s))
+      .filter((u): u is string => Boolean(u));
+
+    let hotelLink = base.hotelLink;
+    let flightLink = base.flightLink;
+    const remainingLinks: string[] = [];
+    for (const u of rawLinks) {
+      if (!hotelLink && (hotelMeta.desc || hotelPrice !== null)) {
+        hotelLink = u;
+      } else if (!flightLink && (flightMeta.desc || flightPrice !== null)) {
+        flightLink = u;
+      } else {
+        remainingLinks.push(u);
+      }
+    }
+
+    const rawNotes = idxNotes >= 0 ? getCell(row, idxNotes) : base.notes;
+    const notesWithExtraLinks =
+      remainingLinks.length > 0
+        ? [rawNotes, ...remainingLinks.filter((u) => !rawNotes.includes(u))].filter(Boolean).join('\n')
+        : rawNotes;
+
+    const updatedEntry: DayEntry = {
+      ...base,
+      date: dateKey,
+      from: idxFrom >= 0 ? getCell(row, idxFrom) : base.from,
+      to: idxTo >= 0 ? getCell(row, idxTo) : base.to,
+      extraRoutes: extraRoutes && extraRoutes.length > 0 ? extraRoutes : base.extraRoutes,
+      quickNote: idxQuickNote >= 0 ? getCell(row, idxQuickNote) : base.quickNote,
+      peopleCount,
+      travelers: travelers && travelers.length > 0 ? travelers : undefined,
+      flightDesc: idxFlight >= 0 ? flightMeta.desc : base.flightDesc,
+      flightPrice: idxFlightPrice >= 0 ? flightPrice : base.flightPrice,
+      flightFrom: flightMeta.from ?? base.flightFrom,
+      flightTo: flightMeta.to ?? base.flightTo,
+      flightLink,
+      flightDepartureTime: flightMeta.departureTime ?? base.flightDepartureTime,
+      flightArrivalTime: flightMeta.arrivalTime ?? base.flightArrivalTime,
+      carDesc: idxCar >= 0 ? carMeta.desc : base.carDesc,
+      carPrice: idxCarPrice >= 0 ? carPrice : base.carPrice,
+      carFrom: carMeta.from ?? base.carFrom,
+      carTo: carMeta.to ?? base.carTo,
+      carDepartureTime: carMeta.departureTime ?? base.carDepartureTime,
+      carArrivalTime: carMeta.arrivalTime ?? base.carArrivalTime,
+      publicTransportDesc: idxPub >= 0 ? pubMeta.desc : base.publicTransportDesc,
+      publicTransportPrice: idxPubPrice >= 0 ? pubPrice : base.publicTransportPrice,
+      publicTransportFrom: pubMeta.from ?? base.publicTransportFrom,
+      publicTransportTo: pubMeta.to ?? base.publicTransportTo,
+      publicTransportDepartureTime: pubMeta.departureTime ?? base.publicTransportDepartureTime,
+      publicTransportArrivalTime: pubMeta.arrivalTime ?? base.publicTransportArrivalTime,
+      transportDesc: idxTaxi >= 0 ? taxiMeta.desc : base.transportDesc,
+      transportPrice: idxTaxiPrice >= 0 ? taxiPrice : base.transportPrice,
+      transportFrom: taxiMeta.from ?? base.transportFrom,
+      transportTo: taxiMeta.to ?? base.transportTo,
+      transportDepartureTime: taxiMeta.departureTime ?? base.transportDepartureTime,
+      transportArrivalTime: taxiMeta.arrivalTime ?? base.transportArrivalTime,
+      hotelDesc: idxHotel >= 0 ? hotelMeta.desc : base.hotelDesc,
+      hotelPrice: idxHotelPrice >= 0 ? hotelPrice : base.hotelPrice,
+      hotelFrom: hotelMeta.from ?? base.hotelFrom,
+      hotelTo: hotelMeta.to ?? base.hotelTo,
+      hotelLink,
+      hotelCheckIn: hotelCheckIn ?? base.hotelCheckIn,
+      hotelCheckOut: hotelCheckOut ?? base.hotelCheckOut,
+      hotelGroupId,
+      foodDesc: idxFood >= 0 ? foodMeta.desc : base.foodDesc,
+      foodPrice: idxFoodPrice >= 0 ? foodPrice : base.foodPrice,
+      foodFrom: foodMeta.from ?? base.foodFrom,
+      foodTo: foodMeta.to ?? base.foodTo,
+      activitiesDesc: idxActivities >= 0 ? actMeta.desc : base.activitiesDesc,
+      activitiesPrice: idxActivitiesPrice >= 0 ? activitiesPrice : base.activitiesPrice,
+      activitiesFrom: actMeta.from ?? base.activitiesFrom,
+      activitiesTo: actMeta.to ?? base.activitiesTo,
+      excursionsDesc: idxExcursions >= 0 ? excMeta.desc : base.excursionsDesc,
+      excursionsPrice: idxExcursionsPrice >= 0 ? excursionsPrice : base.excursionsPrice,
+      excursionsFrom: excMeta.from ?? base.excursionsFrom,
+      excursionsTo: excMeta.to ?? base.excursionsTo,
+      otherDesc: idxOther >= 0 || idxDayTotal >= 0 ? otherDesc : base.otherDesc,
+      otherPrice: idxOtherPrice >= 0 || idxDayTotal >= 0 ? otherPrice : base.otherPrice,
+      otherFrom: otherMeta.from ?? base.otherFrom,
+      otherTo: otherMeta.to ?? base.otherTo,
+      notes: notesWithExtraLinks,
+      updatedAt: nowIso,
+    };
+
+    if (hasDayContent(updatedEntry)) {
+      nextDays[dateKey] = updatedEntry;
+      importedDaysCount += 1;
+      totalImportedSpent += getDayTotal(updatedEntry);
+    }
+
+    const tripCell = getCell(row, idxTrip);
+    if (tripCell) {
+      const tripNames = tripCell
+        .split('/')
+        .map((n) => n.trim())
+        .filter(Boolean);
+      for (const tripName of tripNames) {
+        const existingRange = tripRangeTracker.get(tripName);
+        if (existingRange) {
+          if (dateKey < existingRange.start) existingRange.start = dateKey;
+          if (dateKey > existingRange.end) existingRange.end = dateKey;
+          if (peopleCount && (!existingRange.peopleCount || peopleCount > existingRange.peopleCount)) {
+            existingRange.peopleCount = peopleCount;
+          }
+          if (travelers && travelers.length > 0) {
+            existingRange.travelers = mergeTravelerNames(existingRange.travelers, travelers);
+          }
+        } else {
+          tripRangeTracker.set(tripName, {
+            start: dateKey,
+            end: dateKey,
+            peopleCount,
+            travelers,
+          });
+        }
+      }
+    }
+  }
+
+  if (importedDaysCount === 0) {
+    throw new Error('No se encontraron filas válidas con fecha en el archivo CSV.');
+  }
+
+  const nextTrips = [...currentState.trips];
+  const tripColors: TripColor[] = ['blue', 'emerald', 'amber', 'violet', 'slate'];
+  let createdTripsCount = 0;
+
+  tripRangeTracker.forEach((range, name) => {
+    const alreadyExists = nextTrips.some(
+      (t) => t.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (!alreadyExists) {
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `trip_csv_${Date.now()}_${createdTripsCount}`;
+      nextTrips.push({
+        id,
+        name,
+        startDate: range.start,
+        endDate: range.end,
+        color: tripColors[(nextTrips.length + createdTripsCount) % tripColors.length],
+        peopleCount: range.peopleCount,
+        travelers: range.travelers && range.travelers.length > 0 ? range.travelers : undefined,
+      });
+      createdTripsCount += 1;
+    }
+  });
+
+  return {
+    nextState: {
+      ...currentState,
+      days: nextDays,
+      trips: nextTrips,
+    },
+    importedDaysCount,
+    createdTripsCount,
+    totalImportedSpent: Math.round(totalImportedSpent * 100) / 100,
+    skippedRowsCount,
+  };
+}
+
+export function downloadJsonBackup(state: CalendarState): {
+  exportedAt: string;
+  stats: BackupManifestStats;
+} {
+  const exportedAt = new Date().toISOString();
+  const stats = getBackupManifestStats(state);
+  const payload = {
+    backupVersion: 2,
+    app: 'Calendario de Viajes 2026-2027',
+    exportedAt,
+    summary: stats,
+    state,
+  };
+  const json = JSON.stringify(payload, null, 2);
+  const blob = new Blob([json], {type: 'application/json;charset=utf-8'});
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `copia-calendario-viajes-${new Date().toISOString().slice(0, 10)}.json`;
+  link.download = `copia-calendario-viajes-${exportedAt.slice(0, 10)}.json`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+  saveLastBackupExportedAt(exportedAt);
+  return {exportedAt, stats};
 }
 
 export function getNextDateKey(dateKey: string): string {
