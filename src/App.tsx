@@ -13,6 +13,7 @@ import type {CalendarState, DayEntry, NotificationSettings, TextScale, Trip} fro
 import type {HotelStayParams} from './utils/calendarUtils';
 import {
   CALENDAR_MONTHS,
+  DEFAULT_BRL_PER_EUR,
   applyHotelStayToDays,
   createEmptyDayEntry,
   findTripsForDate,
@@ -150,6 +151,9 @@ export default function App() {
     [activeMonth.id, state.days],
   );
 
+  const brlPerEur = state.brlPerEur ?? DEFAULT_BRL_PER_EUR;
+  const showBrl = state.showBrl ?? true;
+
   const handleUpdateBudget = (budget: number) => {
     setState((prev) => ({...prev, budget}));
   };
@@ -159,6 +163,16 @@ export default function App() {
       ...prev,
       peopleCount: Math.max(1, Math.min(99, Math.floor(peopleCount))),
     }));
+  };
+
+  const handleUpdateBrlPerEur = (newRate: number) => {
+    if (!Number.isFinite(newRate) || newRate <= 0) return;
+    const clamped = Math.round(Math.min(1000, Math.max(0.01, newRate)) * 10000) / 10000;
+    setState((prev) => ({...prev, brlPerEur: clamped}));
+  };
+
+  const handleToggleShowBrl = () => {
+    setState((prev) => ({...prev, showBrl: !(prev.showBrl ?? true)}));
   };
 
   const handleUpdateEntry = (dateKey: string, updated: DayEntry) => {
@@ -655,8 +669,12 @@ export default function App() {
               monthSpent={monthSpent}
               activeMonth={activeMonth}
               tripsCount={state.trips.length}
+              brlPerEur={brlPerEur}
+              showBrl={showBrl}
               onUpdateBudget={handleUpdateBudget}
               onUpdatePeopleCount={handleUpdatePeopleCount}
+              onUpdateBrlPerEur={handleUpdateBrlPerEur}
+              onToggleShowBrl={handleToggleShowBrl}
             />
 
             <TripsAndChartsSection
@@ -666,6 +684,8 @@ export default function App() {
               trips={state.trips}
               budget={state.budget}
               peopleCount={state.peopleCount}
+              brlPerEur={brlPerEur}
+              showBrl={showBrl}
               onJumpToMonth={handleJumpToMonth}
               onSelectDay={handleSelectDay}
               onRenameTrip={handleRenameTrip}
@@ -706,6 +726,8 @@ export default function App() {
               trips={state.trips}
               budget={state.budget}
               peopleCount={state.peopleCount}
+              brlPerEur={brlPerEur}
+              showBrl={showBrl}
               onJumpToMonth={handleJumpToMonth}
               onGoToCalendar={() => handleSelectSection('calendario')}
               onSelectDay={handleSelectDay}
@@ -740,6 +762,8 @@ export default function App() {
               trips={state.trips}
               budget={state.budget}
               peopleCount={state.peopleCount}
+              brlPerEur={brlPerEur}
+              showBrl={showBrl}
               onJumpToMonth={handleJumpToMonth}
               onSelectDay={handleSelectDay}
               onRenameTrip={handleRenameTrip}
@@ -778,7 +802,7 @@ export default function App() {
       </main>
 
       <footer className="mx-auto max-w-7xl border-t border-stone-200 px-3 pt-4 pb-20 text-xs text-stone-500 sm:px-6 sm:pt-6 sm:pb-24 dark:border-zinc-800 dark:text-zinc-400">
-        Calendario de Viajes 2026–2027 · Guardado local automático en euros (€) · Funciona sin conexión.
+        Calendario de Viajes 2026–2027 · Guardado local automático en euros (€) y reales (R$) · Funciona sin conexión.
       </footer>
 
       {/* Persistent 5-Section Bottom Navigation Bar */}
@@ -797,6 +821,8 @@ export default function App() {
         incomingArrivals={selectedDayKey ? (incomingTransportsMap[selectedDayKey] ?? []) : []}
         inTransitTransports={selectedDayKey ? (inTransitTransportsMap[selectedDayKey] ?? []) : []}
         globalPeopleCount={state.peopleCount}
+        brlPerEur={brlPerEur}
+        showBrl={showBrl}
         travelerSuggestions={allTravelerSuggestions}
         previousDestination={selectedDayPreviousDestination}
         onClose={() => setSelectedDayKey(null)}
@@ -815,12 +841,16 @@ export default function App() {
         trips={state.trips}
         peopleCount={state.peopleCount}
         budget={state.budget}
+        brlPerEur={brlPerEur}
+        showBrl={showBrl}
         onClose={() => setPdfViewerState((prev) => ({...prev, open: false}))}
       />
 
       <FloatingTotalBar
         totalSpent={totalSpent}
         budget={state.budget}
+        brlPerEur={brlPerEur}
+        showBrl={showBrl}
         hidden={selectedDayKey !== null || pdfViewerState.open}
         onOpenSummary={() => handleSelectSection('resumen')}
       />

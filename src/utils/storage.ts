@@ -34,6 +34,8 @@ export function getDefaultState(): CalendarState {
     version: 1,
     budget: 3000,
     peopleCount: 1,
+    brlPerEur: 6.0,
+    showBrl: true,
     days: {},
     trips: [],
     theme: prefersDark ? 'dark' : 'light',
@@ -331,10 +333,19 @@ export function validateAndMigrateState(raw: unknown): CalendarState {
       ? notifRaw.time
       : '21:00';
 
+  const rawBrl = Number(obj.brlPerEur);
+  const brlPerEur =
+    Number.isFinite(rawBrl) && rawBrl > 0 && rawBrl <= 1000
+      ? Math.round(rawBrl * 10000) / 10000
+      : (base.brlPerEur ?? 6.0);
+  const showBrl = typeof obj.showBrl === 'boolean' ? obj.showBrl : true;
+
   return {
     version: 1,
     budget,
     peopleCount,
+    brlPerEur,
+    showBrl,
     days,
     trips,
     theme,

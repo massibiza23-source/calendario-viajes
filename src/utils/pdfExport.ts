@@ -2,12 +2,15 @@ import {jsPDF} from 'jspdf';
 import type {DayEntry, Trip} from '../types/calendar';
 import type {AutoSummaryItem, AutoTripSummaryData, DayStayInfo} from './calendarUtils';
 import {
+  DEFAULT_BRL_PER_EUR,
   TRANSPORT_CATEGORY_LABELS,
   buildTripAutoSummary,
   computeTransportTiming,
+  eurToBrl,
   formatDayMonthSpanish,
   formatEuros,
   formatEurosStrict,
+  formatReaisStrict,
   formatRoutePair,
   formatTripDuration,
   getAutoDayQuickTitle,
@@ -21,6 +24,8 @@ export interface TravelAgencyPdfOptions {
   activeTrip?: Trip | null;
   peopleCount: number;
   budget?: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
 }
 
 const PAGE_W = 210;
@@ -87,7 +92,23 @@ export interface BuiltTravelAgencyPdf {
 }
 
 export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTravelAgencyPdf {
-  const {days, trips, activeTrip = null, peopleCount, budget = 0} = options;
+  const {
+    days,
+    trips,
+    activeTrip = null,
+    peopleCount,
+    budget = 0,
+    brlPerEur: rawBrlPerEur,
+    showBrl = true,
+  } = options;
+  const brlPerEur =
+    typeof rawBrlPerEur === 'number' && Number.isFinite(rawBrlPerEur) && rawBrlPerEur > 0
+      ? rawBrlPerEur
+      : DEFAULT_BRL_PER_EUR;
+  const pdfReais = (eurAmount: number): string =>
+    pdfText(formatReaisStrict(eurToBrl(eurAmount, brlPerEur)));
+  const pdfDual = (eurAmount: number): string =>
+    showBrl ? `${pdfEuros(eurAmount)} (${pdfReais(eurAmount)})` : pdfEuros(eurAmount);
   const effectivePeople = Math.max(
     1,
     Math.floor(activeTrip?.peopleCount ?? peopleCount),
@@ -241,9 +262,16 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
   doc.setFontSize(7.8);
   doc.setTextColor(203, 213, 225);
   doc.text(`Fecha de emisión: ${generatedLabel}`, PAGE_W - MARGIN_X, 17, {align: 'right'});
-  doc.text('Moneda: Euro (EUR)', PAGE_W - MARGIN_X, 22, {align: 'right'});
+  doc.text(
+    showBrl
+      ? pdfText(`Moneda: EUR / BRL (1 € = ${brlPerEur.toFixed(2).replace('.', ',')} R$)`)
+      : 'Moneda: Euro (EUR)',
+    PAGE_W - MARGIN_X,
+    22,
+    {align: 'right'},
+  );
   if (budget > 0 && !activeTrip) {
-    doc.text(`Presupuesto global: ${pdfEuros(budget)}`, PAGE_W - MARGIN_X, 27, {
+    doc.text(pdfText(`Presupuesto: ${pdfDual(budget)}`), PAGE_W - MARGIN_X, 27, {
       align: 'right',
     });
   }
@@ -251,7 +279,7 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
   y = bannerHeight + 7;
 
   // ==================== EXECUTIVE KPI STRIP ====================
-  const kpiHeight = 19;
+  const kpiHeight = showBrl ? 22 : 19;
   const kpiColW = CONTENT_W / 4;
 
   doc.setFillColor(...PALETTE.slateBg);
@@ -280,11 +308,21 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
       ? pdfEuros(Math.abs(budget - summary.totalSpent))
       : `${summary.destinationStays.length}`;
 
+  const kpi4SubValue =
+    showBrl && budget > 0 && !activeTrip
+      ? pdfReais(Math.abs(budget - summary.totalSpent))
+      : undefined;
+
   const travelersKpiVal = summary.hasVariablePeopleCount
     ? `${summary.minPeopleCount}-${summary.maxPeopleCount} personas`
     : `${effectivePeople} ${effectivePeople === 1 ? 'persona' : 'personas'}`;
 
-  const kpis = [
+  const kpis: Array<{
+    label: string;
+    value: string;
+    subValue?: string;
+    accent: boolean;
+  }> = [
     {
       label: activeTrip ? 'DURACIÓN' : 'DÍAS ANOTADOS',
       value: pdfText(durationText),
@@ -298,11 +336,13 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
     {
       label: 'TOTAL ESTIMADO',
       value: pdfEuros(summary.totalSpent),
+      subValue: showBrl ? pdfReais(summary.totalSpent) : undefined,
       accent: true,
     },
     {
       label: kpi4Label,
       value: kpi4Value,
+      subValue: kpi4SubValue,
       accent: false,
     },
   ];
@@ -323,6 +363,13 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
     }
     const valLines = doc.splitTextToSize(kpi.value, kpiColW - 7) as string[];
     doc.text(valLines[0] ?? '', cx, y + 13.5);
+
+    if (kpi.subValue) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(...PALETTE.emerald);
+      doc.text(kpi.subValue, cx, y + 18.5);
+    }
   });
 
   y += kpiHeight + 6;
@@ -502,9 +549,17 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(9);
         doc.setTextColor(...PALETTE.cobalt);
-        doc.text(pdfEuros(site.totalSpent), PAGE_W - MARGIN_X - 3, y + 6.3, {
+        doc.text(pdfEuros(site.totalSpent), PAGE_W - MARGIN_X - 3, showBrl ? y + 4.8 : y + 6.3, {
           align: 'right',
         });
+        if (showBrl) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(7.3);
+          doc.setTextColor(...PALETTE.emerald);
+          doc.text(pdfReais(site.totalSpent), PAGE_W - MARGIN_X - 3, y + 8.6, {
+            align: 'right',
+          });
+        }
 
         y += 10;
       };
@@ -565,8 +620,10 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
         doc.setFontSize(8);
         const descLines = doc.splitTextToSize(detailText, 88) as string[];
 
+        const hasItemPrice = item.price !== null && item.price > 0;
         const maxLines = Math.max(dateLines.length, catLines.length, descLines.length, 1);
-        const rowH = Math.max(7.2, maxLines * 3.9 + 3);
+        const minPriceHeight = hasItemPrice && showBrl ? 10.2 : 7.2;
+        const rowH = Math.max(minPriceHeight, maxLines * 3.9 + 3);
 
         if (y + rowH > MAX_CONTENT_Y) {
           doc.addPage();
@@ -598,13 +655,21 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
         doc.setTextColor(...PALETTE.textDark);
         doc.text(descLines, MARGIN_X + 66, y + 4.5);
 
-        if (item.price !== null && item.price > 0) {
+        if (hasItemPrice && item.price !== null) {
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(8);
           doc.setTextColor(...PALETTE.textDark);
-          doc.text(pdfEuros(item.price), PAGE_W - MARGIN_X - 3, y + 4.5, {
+          doc.text(pdfEuros(item.price), PAGE_W - MARGIN_X - 3, y + 4.3, {
             align: 'right',
           });
+          if (showBrl) {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7);
+            doc.setTextColor(...PALETTE.emerald);
+            doc.text(pdfReais(item.price), PAGE_W - MARGIN_X - 3, y + 8.1, {
+              align: 'right',
+            });
+          }
         } else {
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(7.8);
@@ -631,7 +696,7 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.2);
       doc.setTextColor(...PALETTE.cobalt);
-      doc.text(pdfEuros(site.totalSpent), PAGE_W - MARGIN_X - 3, y + 4.6, {
+      doc.text(pdfDual(site.totalSpent), PAGE_W - MARGIN_X - 3, y + 4.6, {
         align: 'right',
       });
 
@@ -1074,12 +1139,12 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(...PALETTE.textLight);
-    doc.text(`${pct}%`, PAGE_W - MARGIN_X - 36, fy, {align: 'right'});
+    doc.text(`${pct}%`, PAGE_W - MARGIN_X - (showBrl ? 62 : 36), fy, {align: 'right'});
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.3);
     doc.setTextColor(...PALETTE.textDark);
-    doc.text(pdfEuros(cat.total), PAGE_W - MARGIN_X - 4, fy, {align: 'right'});
+    doc.text(pdfDual(cat.total), PAGE_W - MARGIN_X - 4, fy, {align: 'right'});
 
     fy += 5.8;
   });
@@ -1095,7 +1160,7 @@ export function buildTravelAgencyPdf(options: TravelAgencyPdfOptions): BuiltTrav
   doc.setTextColor(...PALETTE.navy);
   doc.text('COSTE TOTAL DEL VIAJE', MARGIN_X + 4, fy);
   doc.setTextColor(...PALETTE.cobalt);
-  doc.text(pdfEuros(summary.totalSpent), PAGE_W - MARGIN_X - 4, fy, {align: 'right'});
+  doc.text(pdfDual(summary.totalSpent), PAGE_W - MARGIN_X - 4, fy, {align: 'right'});
 
   // ==================== PAGE FOOTERS ====================
   const pageCount = doc.getNumberOfPages();

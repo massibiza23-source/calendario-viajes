@@ -26,11 +26,15 @@ import {
   STAY_COLOR_STYLES,
   TRANSPORT_CATEGORY_LABELS,
   TRIP_COLOR_STYLES,
+  DEFAULT_BRL_PER_EUR,
+  brlToEur,
   computeTransportTiming,
   createEmptyDayEntry,
+  eurToBrl,
   formatDateSpanish,
   formatDayMonthSpanish,
   formatEurosStrict,
+  formatReaisStrict,
   formatShortDateSpanish,
   formatTripDuration,
   getAutoDayQuickTitle,
@@ -62,6 +66,8 @@ interface DayEditorModalProps {
   incomingArrivals?: ScheduledTransportEvent[];
   inTransitTransports?: ScheduledTransportEvent[];
   globalPeopleCount: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
   travelerSuggestions: string[];
   previousDestination: {destination: string; fromDate: string} | null;
   onClose: () => void;
@@ -277,6 +283,8 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
   incomingArrivals = [],
   inTransitTransports = [],
   globalPeopleCount,
+  brlPerEur = DEFAULT_BRL_PER_EUR,
+  showBrl = true,
   travelerSuggestions,
   previousDestination,
   onClose,
@@ -293,6 +301,8 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
   const [appliedRangeFeedback, setAppliedRangeFeedback] = useState(false);
   const [showUnnamedJoinPrompt, setShowUnnamedJoinPrompt] = useState(false);
   const [selectedCategoryKey, setSelectedCategoryKey] = useState<DescField>('flightDesc');
+  const [inputCurrencies, setInputCurrencies] = useState<Record<string, 'EUR' | 'BRL'>>({});
+  const [brlDrafts, setBrlDrafts] = useState<Record<string, string>>({});
 
   const placeSuggestions = useMemo(() => buildPlaceSuggestions(allDays), [allDays]);
   const conceptSuggestionsMap = useMemo(
@@ -316,6 +326,8 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
     setNewTravelerInput('');
     setAppliedRangeFeedback(false);
     setShowUnnamedJoinPrompt(false);
+    setInputCurrencies({});
+    setBrlDrafts({});
     const dayEntry = dateKey ? allDays[dateKey] : undefined;
     const firstFilled = EXPENSE_ROWS.find((row) => {
       if (!dayEntry) return false;
@@ -327,10 +339,14 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
         (row.depTimeKey && dayEntry[row.depTimeKey]) ||
           (row.arrTimeKey && dayEntry[row.arrTimeKey]),
       );
-      return hasDesc || hasPrice || hasPlace || hasLink || hasTime;
+      return hasDesc || hasPrice || hasPlacesCheck(hasPlace) || hasLink || hasTime;
     });
     setSelectedCategoryKey(firstFilled ? firstFilled.descKey : 'flightDesc');
   }, [dateKey]);
+
+  function hasPlacesCheck(v: boolean): boolean {
+    return v;
+  }
 
   useEffect(() => {
     if (!dateKey) return;
@@ -757,6 +773,11 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                 <span className="font-mono-num block text-base font-bold text-blue-700 sm:text-lg dark:text-blue-400">
                   {formatEurosStrict(dayTotal)}
                 </span>
+                {showBrl && (
+                  <span className="font-mono-num block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    {formatReaisStrict(eurToBrl(dayTotal, brlPerEur))}
+                  </span>
+                )}
               </div>
               <button
                 type="button"
@@ -1352,7 +1373,7 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_144px] sm:items-start">
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_188px] sm:items-start">
                     <AutocompleteInput
                       id={`desc-${row.descKey}`}
                       value={descVal}
@@ -1368,37 +1389,130 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                       placeholder={row.placeholder}
                       className="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
                     />
-                    <div className="relative">
-                      <input
-                        id={`price-${row.priceKey}`}
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        inputMode="decimal"
-                        value={displayedInputVal === null ? '' : String(displayedInputVal)}
-                        onChange={(e) => {
-                          if (isHotelRow) {
-                            const raw = e.target.value;
-                            if (raw.trim() === '') {
-                              syncHotelStay({inputPrice: null});
-                              return;
-                            }
-                            const parsed = Number(raw.replace(',', '.'));
-                            if (Number.isFinite(parsed) && parsed >= 0) {
-                              syncHotelStay({inputPrice: Math.round(parsed * 100) / 100});
-                            }
-                          } else {
-                            handlePriceInput(row.priceKey, e.target.value);
-                          }
-                        }}
-                        placeholder="0,00"
-                        aria-label={`Precio de ${row.label} en euros`}
-                        className="font-mono-num w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 pr-10 text-right text-sm font-medium text-stone-900 placeholder:text-stone-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-                      />
-                      <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-medium text-stone-500 dark:text-zinc-400">
-                        €
-                      </span>
-                    </div>
+                    {(() => {
+                      const activeCurrency = inputCurrencies[row.priceKey] ?? 'EUR';
+                      const isBrlMode = activeCurrency === 'BRL';
+                      const brlDraftVal =
+                        brlDrafts[row.priceKey] ??
+                        (displayedInputVal !== null && displayedInputVal > 0
+                          ? String(eurToBrl(displayedInputVal, brlPerEur))
+                          : '');
+
+                      const switchCurrency = (nextCurr: 'EUR' | 'BRL') => {
+                        setInputCurrencies((prev) => ({...prev, [row.priceKey]: nextCurr}));
+                        if (nextCurr === 'BRL') {
+                          setBrlDrafts((prev) => ({
+                            ...prev,
+                            [row.priceKey]:
+                              displayedInputVal !== null && displayedInputVal > 0
+                                ? String(eurToBrl(displayedInputVal, brlPerEur))
+                                : '',
+                          }));
+                        }
+                      };
+
+                      return (
+                        <div>
+                          <div className="flex items-stretch gap-1">
+                            <div
+                              role="group"
+                              aria-label={`Moneda para ${row.label}`}
+                              className="inline-flex shrink-0 overflow-hidden rounded-xl border border-stone-200 bg-stone-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-950"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => switchCurrency('EUR')}
+                                className={`rounded-lg px-2 py-1 text-[11px] font-bold transition-colors ${
+                                  !isBrlMode
+                                    ? 'bg-white text-stone-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100'
+                                    : 'text-stone-500 hover:text-stone-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                                }`}
+                              >
+                                €
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchCurrency('BRL')}
+                                className={`rounded-lg px-1.5 py-1 text-[11px] font-bold transition-colors ${
+                                  isBrlMode
+                                    ? 'bg-emerald-700 text-white shadow-2xs dark:bg-emerald-600'
+                                    : 'text-stone-500 hover:text-stone-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                                }`}
+                              >
+                                R$
+                              </button>
+                            </div>
+
+                            <div className="relative min-w-0 flex-1">
+                              <input
+                                id={`price-${row.priceKey}`}
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                inputMode="decimal"
+                                value={
+                                  isBrlMode
+                                    ? brlDraftVal
+                                    : displayedInputVal === null
+                                      ? ''
+                                      : String(displayedInputVal)
+                                }
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  if (isBrlMode) {
+                                    setBrlDrafts((prev) => ({...prev, [row.priceKey]: raw}));
+                                    if (raw.trim() === '') {
+                                      if (isHotelRow) syncHotelStay({inputPrice: null});
+                                      else updateField(row.priceKey, null);
+                                      return;
+                                    }
+                                    const parsedBrl = Number(raw.replace(',', '.'));
+                                    if (Number.isFinite(parsedBrl) && parsedBrl >= 0) {
+                                      const eurVal = brlToEur(parsedBrl, brlPerEur);
+                                      if (isHotelRow) syncHotelStay({inputPrice: eurVal});
+                                      else updateField(row.priceKey, eurVal);
+                                    }
+                                  } else if (isHotelRow) {
+                                    if (raw.trim() === '') {
+                                      syncHotelStay({inputPrice: null});
+                                      return;
+                                    }
+                                    const parsed = Number(raw.replace(',', '.'));
+                                    if (Number.isFinite(parsed) && parsed >= 0) {
+                                      syncHotelStay({inputPrice: Math.round(parsed * 100) / 100});
+                                    }
+                                  } else {
+                                    handlePriceInput(row.priceKey, raw);
+                                  }
+                                }}
+                                placeholder="0,00"
+                                aria-label={`Precio de ${row.label} en ${isBrlMode ? 'reales' : 'euros'}`}
+                                className="font-mono-num w-full rounded-xl border border-stone-200 bg-stone-50 px-2.5 py-2 pr-8 text-right text-sm font-medium text-stone-900 placeholder:text-stone-400 focus:border-blue-600 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                              />
+                              <span
+                                className={`pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold ${
+                                  isBrlMode
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-stone-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                {isBrlMode ? 'R$' : '€'}
+                              </span>
+                            </div>
+                          </div>
+
+                          {displayedInputVal !== null && displayedInputVal > 0 && (
+                            <p className="font-mono-num mt-1 text-right text-[10px] font-medium text-stone-500 dark:text-zinc-400">
+                              {isBrlMode
+                                ? `= ${formatEurosStrict(displayedInputVal)} (1 € = ${brlPerEur.toFixed(2).replace('.', ',')} R$)`
+                                : showBrl
+                                  ? `≈ ${formatReaisStrict(eurToBrl(displayedInputVal, brlPerEur))}`
+                                  : null}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Smart Stay / Site Separation Selector + Per-item Desde / Hasta */}
@@ -1827,6 +1941,11 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                         {hotelGroupTotal !== null && hotelGroupTotal > 0 && (
                           <span className="font-mono-num text-[11px] font-semibold text-stone-800 dark:text-zinc-200">
                             Total alojamiento: {formatEurosStrict(hotelGroupTotal)}
+                            {showBrl && (
+                              <span className="ml-1.5 text-emerald-700 dark:text-emerald-400">
+                                ({formatReaisStrict(eurToBrl(hotelGroupTotal, brlPerEur))})
+                              </span>
+                            )}
                           </span>
                         )}
                       </div>
@@ -1951,12 +2070,24 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                <span className="font-mono-num shrink-0 font-semibold text-stone-900 dark:text-zinc-100">
-                                  {itemPrice !== null && itemPrice > 0
-                                    ? `${formatEurosStrict(itemPrice)}${isItemHotel ? '/n' : ''}`
-                                    : itemSafeLink
-                                      ? 'Enlace'
-                                      : 'Nota'}
+                                <span className="font-mono-num shrink-0 text-right font-semibold text-stone-900 dark:text-zinc-100">
+                                  {itemPrice !== null && itemPrice > 0 ? (
+                                    <>
+                                      <span>
+                                        {formatEurosStrict(itemPrice)}
+                                        {isItemHotel ? '/n' : ''}
+                                      </span>
+                                      {showBrl && (
+                                        <span className="block text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                                          {formatReaisStrict(eurToBrl(itemPrice, brlPerEur))}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : itemSafeLink ? (
+                                    'Enlace'
+                                  ) : (
+                                    'Nota'
+                                  )}
                                 </span>
                               </button>
                               {itemSafeLink && (
@@ -2053,7 +2184,7 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_132px]">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_182px]">
                         <input
                           type="text"
                           value={leg.desc}
@@ -2064,34 +2195,117 @@ export const DayEditorModal: React.FC<DayEditorModalProps> = ({
                           aria-label={`Descripción del tramo ${idx + 1}`}
                           className="w-full rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-xs text-stone-900 placeholder:text-stone-400 focus:border-blue-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                         />
-                        <div className="relative">
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            inputMode="decimal"
-                            value={displayedLegPrice}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              if (!raw.trim()) {
-                                handleUpdateExtraTransport(leg.id, {price: null});
-                                return;
-                              }
-                              const parsed = Number(raw.replace(',', '.'));
-                              if (Number.isFinite(parsed) && parsed >= 0) {
-                                handleUpdateExtraTransport(leg.id, {
-                                  price: Math.round(parsed * 100) / 100,
-                                });
-                              }
-                            }}
-                            placeholder="0,00"
-                            aria-label={`Precio del tramo ${idx + 1}`}
-                            className="font-mono-num w-full rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 pr-9 text-right text-xs font-medium text-stone-900 placeholder:text-stone-400 focus:border-blue-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                          />
-                          <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-medium text-stone-500 dark:text-zinc-400">
-                            €
-                          </span>
-                        </div>
+                        {(() => {
+                          const legKey = `leg_${leg.id}`;
+                          const legCurr = inputCurrencies[legKey] ?? 'EUR';
+                          const isLegBrl = legCurr === 'BRL';
+                          const legBrlDraft =
+                            brlDrafts[legKey] ??
+                            (leg.price !== null && leg.price > 0
+                              ? String(eurToBrl(leg.price, brlPerEur))
+                              : '');
+
+                          const switchLegCurr = (nextCurr: 'EUR' | 'BRL') => {
+                            setInputCurrencies((prev) => ({...prev, [legKey]: nextCurr}));
+                            if (nextCurr === 'BRL') {
+                              setBrlDrafts((prev) => ({
+                                ...prev,
+                                [legKey]:
+                                  leg.price !== null && leg.price > 0
+                                    ? String(eurToBrl(leg.price, brlPerEur))
+                                    : '',
+                              }));
+                            }
+                          };
+
+                          return (
+                            <div>
+                              <div className="flex items-stretch gap-1">
+                                <div className="inline-flex shrink-0 overflow-hidden rounded-xl border border-stone-200 bg-stone-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-900">
+                                  <button
+                                    type="button"
+                                    onClick={() => switchLegCurr('EUR')}
+                                    className={`rounded-lg px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                                      !isLegBrl
+                                        ? 'bg-white text-stone-900 shadow-2xs dark:bg-zinc-800 dark:text-zinc-100'
+                                        : 'text-stone-500 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    €
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => switchLegCurr('BRL')}
+                                    className={`rounded-lg px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                                      isLegBrl
+                                        ? 'bg-emerald-700 text-white shadow-2xs dark:bg-emerald-600'
+                                        : 'text-stone-500 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    R$
+                                  </button>
+                                </div>
+                                <div className="relative min-w-0 flex-1">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    inputMode="decimal"
+                                    value={isLegBrl ? legBrlDraft : displayedLegPrice}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      if (isLegBrl) {
+                                        setBrlDrafts((prev) => ({...prev, [legKey]: raw}));
+                                        if (!raw.trim()) {
+                                          handleUpdateExtraTransport(leg.id, {price: null});
+                                          return;
+                                        }
+                                        const parsedBrl = Number(raw.replace(',', '.'));
+                                        if (Number.isFinite(parsedBrl) && parsedBrl >= 0) {
+                                          handleUpdateExtraTransport(leg.id, {
+                                            price: brlToEur(parsedBrl, brlPerEur),
+                                          });
+                                        }
+                                      } else {
+                                        if (!raw.trim()) {
+                                          handleUpdateExtraTransport(leg.id, {price: null});
+                                          return;
+                                        }
+                                        const parsed = Number(raw.replace(',', '.'));
+                                        if (Number.isFinite(parsed) && parsed >= 0) {
+                                          handleUpdateExtraTransport(leg.id, {
+                                            price: Math.round(parsed * 100) / 100,
+                                          });
+                                        }
+                                      }
+                                    }}
+                                    placeholder="0,00"
+                                    aria-label={`Precio del tramo ${idx + 1} en ${isLegBrl ? 'reales' : 'euros'}`}
+                                    className="font-mono-num w-full rounded-xl border border-stone-200 bg-white px-2 py-1.5 pr-7 text-right text-xs font-medium text-stone-900 placeholder:text-stone-400 focus:border-blue-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                                  />
+                                  <span
+                                    className={`pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold ${
+                                      isLegBrl
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : 'text-stone-500 dark:text-zinc-400'
+                                    }`}
+                                  >
+                                    {isLegBrl ? 'R$' : '€'}
+                                  </span>
+                                </div>
+                              </div>
+                              {leg.price !== null && leg.price > 0 && (
+                                <p className="font-mono-num mt-0.5 text-right text-[10px] text-stone-500 dark:text-zinc-400">
+                                  {isLegBrl
+                                    ? `= ${formatEurosStrict(leg.price)}`
+                                    : showBrl
+                                      ? `≈ ${formatReaisStrict(eurToBrl(leg.price, brlPerEur))}`
+                                      : null}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       {isTransitionDay && (

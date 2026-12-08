@@ -2,9 +2,12 @@ import React, {useMemo, useRef, useState} from 'react';
 import {Bell, CheckCircle2, Download, Eye, FileSpreadsheet, RotateCcw, Upload} from 'lucide-react';
 import type {CalendarState, NotificationSettings} from '../types/calendar';
 import {
+  DEFAULT_BRL_PER_EUR,
   downloadCsvExport,
   downloadJsonBackup,
+  eurToBrl,
   formatEurosStrict,
+  formatReaisStrict,
   importCsvIntoState,
 } from '../utils/calendarUtils';
 import {
@@ -244,6 +247,13 @@ export const BackupAndRemindersSection: React.FC<BackupAndRemindersSectionProps>
             <span className="font-mono-num mt-0.5 block text-sm font-bold text-blue-700 dark:text-blue-400">
               {formatEurosStrict(backupStats.totalSpent)}
             </span>
+            {(state.showBrl ?? true) && (
+              <span className="font-mono-num block text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                {formatReaisStrict(
+                  eurToBrl(backupStats.totalSpent, state.brlPerEur ?? DEFAULT_BRL_PER_EUR),
+                )}
+              </span>
+            )}
             <span className="font-mono-num block text-[10px] text-stone-500 dark:text-zinc-400">
               Presup. {formatEurosStrict(backupStats.budget)}
             </span>

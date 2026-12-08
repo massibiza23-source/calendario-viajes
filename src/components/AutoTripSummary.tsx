@@ -16,10 +16,13 @@ import {
 } from 'lucide-react';
 import type {DayEntry, Trip} from '../types/calendar';
 import {
+  DEFAULT_BRL_PER_EUR,
   buildTripAutoSummary,
+  eurToBrl,
   findTripsForDate,
   formatDayMonthSpanish,
   formatEurosStrict,
+  formatReaisStrict,
   formatShortDateSpanish,
   formatTripDuration,
   formatTripSummaryAsText,
@@ -29,6 +32,8 @@ interface AutoTripSummaryProps {
   days: Record<string, DayEntry>;
   trips: Trip[];
   peopleCount: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
   onSelectDay: (dateKey: string) => void;
   onAddTravelerToDay: (dateKey: string, travelerName: string, applyUntilDate?: string) => void;
   onOpenPdfViewer: (tripId: string | null) => void;
@@ -38,6 +43,8 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
   days,
   trips,
   peopleCount,
+  brlPerEur = DEFAULT_BRL_PER_EUR,
+  showBrl = true,
   onSelectDay,
   onAddTravelerToDay,
   onOpenPdfViewer,
@@ -86,7 +93,7 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
   }, [days, activeTrip, effectivePeople, trips]);
 
   const handleCopy = async () => {
-    const text = formatTripSummaryAsText(summary);
+    const text = formatTripSummaryAsText(summary, {brlPerEur, showBrl});
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -316,6 +323,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
               <p className="mt-0.5 font-mono-num text-xl font-bold text-blue-700 dark:text-blue-400">
                 {formatEurosStrict(summary.totalSpent)}
               </p>
+              {showBrl && (
+                <p className="font-mono-num text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                  {formatReaisStrict(eurToBrl(summary.totalSpent, brlPerEur))}
+                </p>
+              )}
             </div>
           </div>
 
@@ -355,6 +367,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
                         <span className="font-mono-num block text-xs font-semibold text-stone-800 dark:text-zinc-200">
                           {formatEurosStrict(stay.totalSpent)}
                         </span>
+                        {showBrl && (
+                          <span className="font-mono-num block text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                            {formatReaisStrict(eurToBrl(stay.totalSpent, brlPerEur))}
+                          </span>
+                        )}
                       </div>
                     )}
                   </button>
@@ -414,6 +431,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
                               <span className="font-mono-num block text-sm font-semibold text-stone-900 dark:text-zinc-100">
                                 {formatEurosStrict(h.totalPrice)}
                               </span>
+                              {showBrl && (
+                                <span className="font-mono-num block text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                  {formatReaisStrict(eurToBrl(h.totalPrice, brlPerEur))}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -476,6 +498,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
                               <span className="font-mono-num block text-sm font-semibold text-stone-900 dark:text-zinc-100">
                                 {formatEurosStrict(item.price)}
                               </span>
+                              {showBrl && (
+                                <span className="font-mono-num block text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                  {formatReaisStrict(eurToBrl(item.price, brlPerEur))}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -543,6 +570,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
                         <span className="font-mono-num block text-sm font-bold text-blue-700 dark:text-blue-400">
                           {formatEurosStrict(site.totalSpent)}
                         </span>
+                        {showBrl && (
+                          <span className="font-mono-num block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                            {formatReaisStrict(eurToBrl(site.totalSpent, brlPerEur))}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -595,6 +627,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
                                 <span className="font-mono-num block font-semibold text-stone-900 dark:text-zinc-100">
                                   {formatEurosStrict(item.price)}
                                 </span>
+                                {showBrl && (
+                                  <span className="font-mono-num block text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                                    {formatReaisStrict(eurToBrl(item.price, brlPerEur))}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -698,6 +735,11 @@ export const AutoTripSummary: React.FC<AutoTripSummaryProps> = ({
                               <span className="font-mono-num block text-sm font-bold text-stone-900 dark:text-zinc-100">
                                 {formatEurosStrict(d.dayTotal)}
                               </span>
+                              {showBrl && (
+                                <span className="font-mono-num block text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                                  {formatReaisStrict(eurToBrl(d.dayTotal, brlPerEur))}
+                                </span>
+                              )}
                             </div>
                           )}
 

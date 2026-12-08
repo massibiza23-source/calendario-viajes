@@ -3,10 +3,13 @@ import {Calendar, Check, Eye, Minus, Pencil, Plus, Trash2, UserPlus, Users, X} f
 import type {DayEntry, Trip} from '../types/calendar';
 import {
   CALENDAR_MONTHS,
+  DEFAULT_BRL_PER_EUR,
   TRIP_COLOR_STYLES,
   buildTripAutoSummary,
+  eurToBrl,
   formatEuros,
   formatEurosStrict,
+  formatReaisStrict,
   formatShortDateSpanish,
   formatTripDuration,
   getCategoryBreakdown,
@@ -25,6 +28,8 @@ interface TripsAndChartsSectionProps {
   trips: Trip[];
   budget: number;
   peopleCount: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
   onJumpToMonth: (monthId: string) => void;
   onGoToCalendar?: () => void;
   onSelectDay: (dateKey: string) => void;
@@ -43,6 +48,8 @@ export const TripsAndChartsSection: React.FC<TripsAndChartsSectionProps> = ({
   trips,
   budget,
   peopleCount,
+  brlPerEur = DEFAULT_BRL_PER_EUR,
+  showBrl = true,
   onJumpToMonth,
   onGoToCalendar,
   onSelectDay,
@@ -111,6 +118,8 @@ export const TripsAndChartsSection: React.FC<TripsAndChartsSectionProps> = ({
           days={days}
           trips={trips}
           peopleCount={peopleCount}
+          brlPerEur={brlPerEur}
+          showBrl={showBrl}
           onSelectDay={onSelectDay}
           onAddTravelerToDay={onAddTravelerToDay}
           onOpenPdfViewer={onOpenPdfViewer}
@@ -321,6 +330,11 @@ export const TripsAndChartsSection: React.FC<TripsAndChartsSectionProps> = ({
                         <span className="font-mono-num block text-lg font-semibold text-stone-900 dark:text-zinc-100">
                           {formatEurosStrict(tripTotal)}
                         </span>
+                        {showBrl && (
+                          <span className="font-mono-num block text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                            {formatReaisStrict(eurToBrl(tripTotal, brlPerEur))}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1">
@@ -510,6 +524,11 @@ export const TripsAndChartsSection: React.FC<TripsAndChartsSectionProps> = ({
                   ({Math.round((inspectedMonth.total / totalCalendarSpend) * 100)}%)
                 </span>
               )}
+              {showBrl && (
+                <span className="block font-mono-num text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  {formatReaisStrict(eurToBrl(inspectedMonth.total, brlPerEur))}
+                </span>
+              )}
             </div>
           </div>
 
@@ -577,7 +596,13 @@ export const TripsAndChartsSection: React.FC<TripsAndChartsSectionProps> = ({
                 Promedio mensual equivalente de tu presupuesto:{' '}
                 <span className="font-mono-num font-medium text-stone-700 dark:text-zinc-300">
                   {formatEurosStrict(budget / CALENDAR_MONTHS.length)}
-                </span>{' '}
+                </span>
+                {showBrl && (
+                  <span className="font-mono-num font-medium text-emerald-700 dark:text-emerald-400">
+                    {' '}
+                    ({formatReaisStrict(eurToBrl(budget / CALENDAR_MONTHS.length, brlPerEur))})
+                  </span>
+                )}{' '}
                 / mes
               </p>
             )}
@@ -636,10 +661,15 @@ export const TripsAndChartsSection: React.FC<TripsAndChartsSectionProps> = ({
                     <span className="font-medium text-stone-700 dark:text-zinc-300">
                       {cat.label}
                     </span>
-                    <div className="font-mono-num shrink-0">
+                    <div className="font-mono-num shrink-0 text-right">
                       <span className="font-semibold text-stone-900 dark:text-zinc-100">
                         {formatEurosStrict(cat.total)}
                       </span>
+                      {showBrl && cat.total > 0 && (
+                        <span className="ml-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          · {formatReaisStrict(eurToBrl(cat.total, brlPerEur))}
+                        </span>
+                      )}
                       <span className="ml-1.5 text-stone-500 dark:text-zinc-400">
                         {pct}%
                       </span>

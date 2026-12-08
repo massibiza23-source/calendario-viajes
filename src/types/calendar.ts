@@ -115,6 +115,8 @@ export interface CalendarState {
   version: 1;
   budget: number;
   peopleCount: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
   days: Record<string, DayEntry>;
   trips: Trip[];
   theme: 'light' | 'dark';

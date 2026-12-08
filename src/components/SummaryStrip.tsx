@@ -1,7 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Check, Minus, Pencil, Plus, Users} from 'lucide-react';
 import type {MonthDescriptor} from '../types/calendar';
-import {formatEurosStrict} from '../utils/calendarUtils';
+import {
+  DEFAULT_BRL_PER_EUR,
+  eurToBrl,
+  formatEurosStrict,
+  formatReaisStrict,
+} from '../utils/calendarUtils';
 
 interface SummaryStripProps {
   budget: number;
@@ -10,8 +15,12 @@ interface SummaryStripProps {
   monthSpent: number;
   activeMonth: MonthDescriptor;
   tripsCount: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
   onUpdateBudget: (newBudget: number) => void;
   onUpdatePeopleCount: (newCount: number) => void;
+  onUpdateBrlPerEur?: (newRate: number) => void;
+  onToggleShowBrl?: () => void;
 }
 
 export const SummaryStrip: React.FC<SummaryStripProps> = ({
@@ -21,16 +30,25 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
   monthSpent,
   activeMonth,
   tripsCount,
+  brlPerEur = DEFAULT_BRL_PER_EUR,
+  showBrl = true,
   onUpdateBudget,
   onUpdatePeopleCount,
+  onUpdateBrlPerEur,
+  onToggleShowBrl,
 }) => {
   const [isEditingBudget, setIsEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState(String(budget));
+  const [rateDraft, setRateDraft] = useState(String(brlPerEur));
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setBudgetDraft(String(budget));
   }, [budget]);
+
+  useEffect(() => {
+    setRateDraft(String(brlPerEur));
+  }, [brlPerEur]);
 
   useEffect(() => {
     if (isEditingBudget) {
@@ -44,10 +62,6 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
   const isOverBudget = budget > 0 && remaining < 0;
   const ratio = budget > 0 ? Math.min(100, Math.round((totalSpent / budget) * 100)) : 0;
 
-  const totalPerPerson = totalSpent / safePeople;
-  const remainingPerPerson = remaining / safePeople;
-  const monthPerPerson = monthSpent / safePeople;
-
   const commitBudget = () => {
     const normalized = budgetDraft.replace(',', '.').trim();
     const parsed = Number(normalized);
@@ -57,6 +71,14 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
       setBudgetDraft(String(budget));
     }
     setIsEditingBudget(false);
+  };
+
+  const handleRateChange = (raw: string) => {
+    setRateDraft(raw);
+    const parsed = Number(raw.replace(',', '.').trim());
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 1000 && onUpdateBrlPerEur) {
+      onUpdateBrlPerEur(Math.round(parsed * 10000) / 10000);
+    }
   };
 
   return (
@@ -123,14 +145,21 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
               </button>
             </form>
           ) : (
-            <button
-              type="button"
-              onClick={() => setIsEditingBudget(true)}
-              className="mt-1 block text-left font-mono-num text-lg font-bold tracking-tight text-stone-900 hover:text-blue-700 sm:mt-1.5 sm:text-2xl dark:text-zinc-100 dark:hover:text-blue-400"
-              title="Pulsa para cambiar el presupuesto"
-            >
-              {formatEurosStrict(budget)}
-            </button>
+            <div>
+              <button
+                type="button"
+                onClick={() => setIsEditingBudget(true)}
+                className="mt-1 block text-left font-mono-num text-lg font-bold tracking-tight text-stone-900 hover:text-blue-700 sm:mt-1.5 sm:text-2xl dark:text-zinc-100 dark:hover:text-blue-400"
+                title="Pulsa para cambiar el presupuesto"
+              >
+                {formatEurosStrict(budget)}
+              </button>
+              {showBrl && budget > 0 && (
+                <span className="font-mono-num block text-[11px] font-medium text-emerald-700 sm:text-xs dark:text-emerald-400">
+                  {formatReaisStrict(eurToBrl(budget, brlPerEur))}
+                </span>
+              )}
+            </div>
           )}
 
           {/* Nº de personas stepper */}
@@ -165,7 +194,7 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
           </div>
         </div>
 
-        {/* 2. Gasto acumulado + Por persona */}
+        {/* 2. Gasto acumulado € y R$ */}
         <div className="border-b border-stone-200 p-3.5 sm:p-5 lg:border-b-0 lg:border-r dark:border-zinc-800">
           <span className="block text-[11px] font-medium text-stone-500 sm:text-xs dark:text-zinc-400">
             Acumulado 26–27
@@ -173,12 +202,13 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
           <p className="mt-1 font-mono-num text-lg font-bold tracking-tight text-stone-900 sm:mt-1.5 sm:text-2xl dark:text-zinc-100">
             {formatEurosStrict(totalSpent)}
           </p>
-          <p className="mt-0.5 font-mono-num text-[11px] text-stone-600 sm:mt-1 sm:text-xs dark:text-zinc-400">
-            {safePeople > 1
-              ? `${formatEurosStrict(totalPerPerson)} / pers.`
-              : budget > 0
-                ? `${ratio}% usado`
-                : 'Todo el calendario'}
+          {showBrl && (
+            <p className="mt-0.5 font-mono-num text-[11px] font-semibold text-emerald-700 sm:text-xs dark:text-emerald-400">
+              {formatReaisStrict(eurToBrl(totalSpent, brlPerEur))}
+            </p>
+          )}
+          <p className="mt-0.5 font-mono-num text-[11px] text-stone-500 sm:text-xs dark:text-zinc-400">
+            {budget > 0 ? `${ratio}% del presupuesto` : 'Todo el calendario'}
           </p>
         </div>
 
@@ -209,11 +239,12 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
           >
             {budget > 0 ? formatEurosStrict(remaining) : '—'}
           </p>
-          {safePeople > 1 && budget > 0 ? (
-            <p className="mt-0.5 font-mono-num text-[11px] text-stone-600 sm:mt-1 sm:text-xs dark:text-zinc-400">
-              {formatEurosStrict(remainingPerPerson)} / pers.
+          {showBrl && budget > 0 && (
+            <p className="mt-0.5 font-mono-num text-[11px] font-medium text-stone-600 sm:text-xs dark:text-zinc-400">
+              {formatReaisStrict(eurToBrl(remaining, brlPerEur))}
             </p>
-          ) : budget > 0 ? (
+          )}
+          {budget > 0 ? (
             <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-stone-100 sm:mt-2 dark:bg-zinc-800">
               <div
                 className={`h-full transition-all duration-300 ${
@@ -239,15 +270,66 @@ export const SummaryStrip: React.FC<SummaryStripProps> = ({
           <p className="mt-1 font-mono-num text-lg font-bold tracking-tight text-blue-700 sm:mt-1.5 sm:text-2xl dark:text-blue-400">
             {formatEurosStrict(monthSpent)}
           </p>
-          <p className="mt-0.5 font-mono-num text-[11px] text-stone-500 sm:mt-1 sm:text-xs dark:text-zinc-400">
-            {safePeople > 1
-              ? `${formatEurosStrict(monthPerPerson)} / pers.`
-              : tripsCount === 0
-                ? 'Sin viajes'
-                : tripsCount === 1
-                  ? '1 viaje marcado'
-                  : `${tripsCount} viajes`}
+          {showBrl && (
+            <p className="mt-0.5 font-mono-num text-[11px] font-semibold text-emerald-700 sm:text-xs dark:text-emerald-400">
+              {formatReaisStrict(eurToBrl(monthSpent, brlPerEur))}
+            </p>
+          )}
+          <p className="mt-0.5 font-mono-num text-[11px] text-stone-500 sm:text-xs dark:text-zinc-400">
+            {tripsCount === 0
+              ? 'Sin viajes'
+              : tripsCount === 1
+                ? '1 viaje marcado'
+                : `${tripsCount} viajes`}
           </p>
+        </div>
+      </div>
+
+      {/* Dual Currency € / R$ Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-stone-200 bg-stone-50/70 px-3.5 py-2.5 sm:px-5 dark:border-zinc-800 dark:bg-zinc-950/60">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
+            Moneda (€ y reales R$):
+          </span>
+          {onToggleShowBrl && (
+            <button
+              type="button"
+              onClick={onToggleShowBrl}
+              aria-pressed={showBrl}
+              className={`inline-flex min-h-[30px] items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                showBrl
+                  ? 'border-emerald-700 bg-emerald-700 text-white dark:border-emerald-500 dark:bg-emerald-600'
+                  : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+              }`}
+            >
+              {showBrl ? '€ y R$ visibles' : 'Solo €'}
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <label
+            htmlFor="exchange-rate-brl"
+            className="text-xs font-medium text-stone-600 dark:text-zinc-400"
+          >
+            Cambio: <span className="font-mono-num font-semibold">1 € =</span>
+          </label>
+          <input
+            id="exchange-rate-brl"
+            type="number"
+            min="0.01"
+            max="1000"
+            step="0.01"
+            inputMode="decimal"
+            value={rateDraft}
+            onChange={(e) => handleRateChange(e.target.value)}
+            onBlur={() => setRateDraft(String(brlPerEur))}
+            aria-label="Tipo de cambio de 1 euro a reales brasileños"
+            className="font-mono-num w-20 rounded-lg border border-stone-300 bg-white px-2 py-1 text-right text-xs font-semibold text-stone-900 focus:border-blue-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+          />
+          <span className="font-mono-num text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+            R$
+          </span>
         </div>
       </div>
     </section>

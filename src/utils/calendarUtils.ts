@@ -588,6 +588,44 @@ export function formatEurosStrict(amount: number): string {
   }).format(amount);
 }
 
+export const DEFAULT_BRL_PER_EUR = 6.0;
+
+export function eurToBrl(eurAmount: number, brlPerEur = DEFAULT_BRL_PER_EUR): number {
+  const rate = Number.isFinite(brlPerEur) && brlPerEur > 0 ? brlPerEur : DEFAULT_BRL_PER_EUR;
+  return Math.round(eurAmount * rate * 100) / 100;
+}
+
+export function brlToEur(brlAmount: number, brlPerEur = DEFAULT_BRL_PER_EUR): number {
+  const rate = Number.isFinite(brlPerEur) && brlPerEur > 0 ? brlPerEur : DEFAULT_BRL_PER_EUR;
+  return Math.round((brlAmount / rate) * 100) / 100;
+}
+
+export function formatReaisStrict(brlAmount: number): string {
+  const formatted = new Intl.NumberFormat('es-ES', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(brlAmount);
+  return `R$ ${formatted}`;
+}
+
+export function formatReaisCompact(brlAmount: number): string {
+  const isWhole = Math.abs(brlAmount % 1) < 0.005;
+  const formatted = new Intl.NumberFormat('es-ES', {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(brlAmount);
+  return `R$ ${formatted}`;
+}
+
+export function formatDualCurrency(
+  eurAmount: number,
+  brlPerEur = DEFAULT_BRL_PER_EUR,
+  showBrl = true,
+): string {
+  if (!showBrl) return formatEurosStrict(eurAmount);
+  return `${formatEurosStrict(eurAmount)} · ${formatReaisStrict(eurToBrl(eurAmount, brlPerEur))}`;
+}
+
 export function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
 }
@@ -1004,6 +1042,7 @@ export function buildCsvContent(state: CalendarState): string {
     'Personas',
     'Viajantes',
     'Total día (€)',
+    'Total día (R$)',
     'Notas libres',
   ];
 
@@ -1188,6 +1227,7 @@ export function buildCsvContent(state: CalendarState): string {
       people,
       travelersText,
       dayTotal.toFixed(2),
+      eurToBrl(dayTotal, state.brlPerEur ?? DEFAULT_BRL_PER_EUR).toFixed(2),
       entry.notes,
     ]
       .map(escapeCsv)
@@ -3326,10 +3366,20 @@ export function buildTripAutoSummary(
   };
 }
 
-export function formatTripSummaryAsText(summary: AutoTripSummaryData): string {
+export function formatTripSummaryAsText(
+  summary: AutoTripSummaryData,
+  currencyOptions?: {brlPerEur?: number; showBrl?: boolean},
+): string {
+  const showBrl = currencyOptions?.showBrl ?? true;
+  const brlPerEur = currencyOptions?.brlPerEur ?? DEFAULT_BRL_PER_EUR;
+  const fmtAmount = (eur: number) => formatDualCurrency(eur, brlPerEur, showBrl);
+
   const lines: string[] = [];
   lines.push(summary.title.toUpperCase());
   if (summary.dateRangeLabel) lines.push(`Fechas: ${summary.dateRangeLabel}`);
+  if (showBrl) {
+    lines.push(`Cambio aplicado: 1 € = ${brlPerEur.toFixed(2).replace('.', ',')} R$`);
+  }
   if (summary.baseTravelers.length > 0) {
     lines.push(`Viajantes iniciales (${summary.peopleCount}): ${summary.baseTravelers.join(', ')}`);
   }
@@ -3338,14 +3388,14 @@ export function formatTripSummaryAsText(summary: AutoTripSummaryData): string {
   }
   if (summary.hasVariablePeopleCount) {
     lines.push(
-      `Personas: ${summary.minPeopleCount}–${summary.maxPeopleCount} pax · Total: ${formatEurosStrict(summary.totalSpent)}`,
+      `Personas: ${summary.minPeopleCount}–${summary.maxPeopleCount} pax · Total: ${fmtAmount(summary.totalSpent)}`,
     );
   } else if (summary.peopleCount > 1) {
     lines.push(
-      `Personas: ${summary.peopleCount} · Total: ${formatEurosStrict(summary.totalSpent)}`,
+      `Personas: ${summary.peopleCount} · Total: ${fmtAmount(summary.totalSpent)}`,
     );
   } else {
-    lines.push(`Total acumulado: ${formatEurosStrict(summary.totalSpent)}`);
+    lines.push(`Total acumulado: ${fmtAmount(summary.totalSpent)}`);
   }
   if (summary.routeStops.length > 0) {
     lines.push(`Ruta: ${summary.routeStops.join(' → ')}`);
@@ -3355,7 +3405,7 @@ export function formatTripSummaryAsText(summary: AutoTripSummaryData): string {
     lines.push('\nDÍAS POR CADA SITIO');
     for (const s of summary.destinationStays) {
       const durText = s.nights > 0 ? `${s.days} días · ${s.nights} noches` : `${s.days} día`;
-      const spentText = s.totalSpent > 0 ? ` — ${formatEurosStrict(s.totalSpent)}` : '';
+      const spentText = s.totalSpent > 0 ? ` — ${fmtAmount(s.totalSpent)}` : '';
       lines.push(`• ${s.place}: ${durText} (${s.dateRangeLabel})${spentText}`);
     }
   }
@@ -3368,10 +3418,11 @@ export function formatTripSummaryAsText(summary: AutoTripSummaryData): string {
           ? `${site.spanDays} días (${site.nights === 1 ? '1 noche' : `${site.nights} noches`})`
           : `${site.daysCount} ${site.daysCount === 1 ? 'día' : 'días'}`;
       lines.push(
-        `\n[${site.siteLabel}] (${site.dateRangeLabel} · ${durText}) — Total: ${formatEurosStrict(site.totalSpent)}`,
+        `\n[${site.siteLabel}] (${site.dateRangeLabel} · ${durText}) — Total: ${fmtAmount(site.totalSpent)}`,
       );
       for (const item of site.items) {
-        const priceText = item.price !== null && item.price > 0 ? ` — ${formatEurosStrict(item.price)}` : '';
+        const priceText =
+          item.price !== null && item.price > 0 ? ` — ${fmtAmount(item.price)}` : '';
         const meta = [item.routeLabel, item.scheduleLabel].filter(Boolean).join(' · ');
         const metaText = meta ? ` [${meta}]` : '';
         const linkText = item.link ? ` · ${item.link}` : '';
@@ -3385,7 +3436,7 @@ export function formatTripSummaryAsText(summary: AutoTripSummaryData): string {
   if (summary.hotels.length > 0) {
     lines.push('\nALOJAMIENTO');
     for (const h of summary.hotels) {
-      const priceText = h.totalPrice !== null ? ` — ${formatEurosStrict(h.totalPrice)}` : '';
+      const priceText = h.totalPrice !== null ? ` — ${fmtAmount(h.totalPrice)}` : '';
       const nightsText = h.nights > 1 ? ` (${h.nights} noches)` : '';
       const routeText = h.routeLabel ? ` [${h.routeLabel}]` : '';
       const linkText = h.link ? ` · ${h.link}` : '';
@@ -3397,7 +3448,7 @@ export function formatTripSummaryAsText(summary: AutoTripSummaryData): string {
     if (list.length === 0) return;
     lines.push(`\n${heading}`);
     for (const item of list) {
-      const priceText = item.price !== null ? ` — ${formatEurosStrict(item.price)}` : '';
+      const priceText = item.price !== null ? ` — ${fmtAmount(item.price)}` : '';
       const meta = [item.routeLabel, item.scheduleLabel].filter(Boolean).join(' · ');
       const metaText = meta ? ` [${meta}]` : '';
       const linkText = item.link ? ` · ${item.link}` : '';

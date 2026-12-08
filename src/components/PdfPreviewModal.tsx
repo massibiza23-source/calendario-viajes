@@ -24,6 +24,8 @@ interface PdfPreviewModalProps {
   trips: Trip[];
   peopleCount: number;
   budget: number;
+  brlPerEur?: number;
+  showBrl?: boolean;
   onClose: () => void;
 }
 
@@ -34,6 +36,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   trips,
   peopleCount,
   budget,
+  brlPerEur,
+  showBrl,
   onClose,
 }) => {
   const [selectedScope, setSelectedScope] = useState<string>(initialTripId ?? 'all');
@@ -95,8 +99,10 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
       activeTrip,
       peopleCount,
       budget,
+      brlPerEur,
+      showBrl,
     });
-  }, [isOpen, days, trips, activeTrip, peopleCount, budget]);
+  }, [isOpen, days, trips, activeTrip, peopleCount, budget, brlPerEur, showBrl]);
 
   useEffect(() => {
     if (!isOpen || !builtPdf) return;
